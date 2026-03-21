@@ -1,8 +1,9 @@
 #pragma once
 #include <stdint.h>
-#include <stddef.h>
+#include <stdbool.h>
 
 #define MENU_ITEM_LEN 21
+#define MENU_LIST_CAP 30
 
 typedef struct {
     char breakfast[MENU_ITEM_LEN];
@@ -11,9 +12,6 @@ typedef struct {
     char snack[MENU_ITEM_LEN];
     char dessert[MENU_ITEM_LEN];
 } DailyMenu;
-
-// Live menu data fetched from server (up to 30 items per category)
-#define MENU_LIST_CAP 30
 
 typedef struct {
     char breakfast[MENU_LIST_CAP][MENU_ITEM_LEN];
@@ -26,5 +24,11 @@ typedef struct {
     int desserts_count;
 } MenuData;
 
-// Generate a daily menu using live data if available (non-NULL and non-empty), else compiled-in
+// Generate daily menu from live data (if non-NULL + non-empty) or compiled-in fallback
 void generate_menu(uint32_t seed, const MenuData *live, DailyMenu *out);
+
+// Parse packed HTTP response body into MenuData (returns true if any items parsed)
+bool menu_parse_response(const char *body, MenuData *out);
+
+// Render DailyMenu to OLED (clears + flushes)
+void menu_draw(const DailyMenu *m);

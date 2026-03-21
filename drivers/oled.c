@@ -202,16 +202,3 @@ void oled_print(const char *l0, const char *l1, const char *l2, const char *l3) 
     oled_flush();
 }
 
-void oled_draw_menu(const DailyMenu *m) {
-    oled_clear();
-    // 10px line spacing — pack 6 rows into 64px
-    // rows at y=0,10,20,30,40,50 → pages 0,1,2,3,5,6 (y/8)
-    char line[24];
-    draw_str_px(0, 0, "Daily Menu");
-    snprintf(line, sizeof(line), "M: %.17s", m->breakfast); draw_str_px(0, 1, line);
-    snprintf(line, sizeof(line), "L: %.17s", m->curry);     draw_str_px(0, 2, line);
-    snprintf(line, sizeof(line), "   %.17s", m->condiment); draw_str_px(0, 3, line);
-    snprintf(line, sizeof(line), "S: %.17s", m->snack);     draw_str_px(0, 5, line);
-    snprintf(line, sizeof(line), "D: %.17s", m->dessert);   draw_str_px(0, 6, line);
-    oled_flush();
-}
