@@ -1,11 +1,11 @@
-// buzzer.c — 2kHz PWM tone on GP15 (PWM slice 7, channel B)
+// buzzer.c — 2kHz PWM tone on GP27 (PWM slice 5, channel B)
 
 #include "buzzer.h"
 #include "hardware/pwm.h"
 #include "hardware/gpio.h"
 #include "hardware/clocks.h"
 
-#define BUZZER_PIN  15
+#define BUZZER_PIN  27
 #define BUZZER_FREQ 2000
 
 void buzzer_init(void) {
