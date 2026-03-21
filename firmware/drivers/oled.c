@@ -202,3 +202,6 @@ void oled_print(const char *l0, const char *l1, const char *l2, const char *l3) 
     oled_flush();
 }
 
+void oled_power(bool on) {
+    oled_cmd(on ? 0xAF : 0xAE); // 0xAF = display on, 0xAE = display off
+}

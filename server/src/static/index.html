@@ -18,6 +18,7 @@
   td { padding: 9px 12px; border-bottom: 1px solid #f0f0f0; font-size: 13px; }
   tr:last-child td { border-bottom: none; }
   tr:hover td { background: #fafafa; }
+  .ingredient-badge { background: #e8f4fd; color: #2980b9; border-radius: 10px; padding: 2px 8px; font-size: 11px; font-weight: 500; }
   .btn { padding: 4px 10px; border: none; border-radius: 4px; cursor: pointer; font-size: 12px; }
   .btn-edit   { background: #4a90e2; color: white; }
   .btn-delete { background: #e94560; color: white; margin-left: 4px; }
@@ -25,7 +26,7 @@
   .btn-delete:hover { background: #c73652; }
   .add-form { background: white; border-radius: 8px; padding: 14px; box-shadow: 0 1px 4px rgba(0,0,0,.1); display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end; }
   .add-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #555; }
-  .add-form input { padding: 6px 10px; border: 1px solid #ddd; border-radius: 4px; font-size: 13px; width: 200px; }
+  .add-form input, .add-form select { padding: 6px 10px; border: 1px solid #ddd; border-radius: 4px; font-size: 13px; width: 200px; }
   .add-form input.wide { width: 300px; }
   .char-count { font-size: 11px; color: #999; text-align: right; }
   .char-count.over { color: #e94560; font-weight: bold; }
@@ -45,14 +46,16 @@
     <div class="tab" onclick="switchTab('snacks')">Snacks</div>
     <div class="tab" onclick="switchTab('desserts')">Desserts</div>
     <div class="tab" onclick="switchTab('condiments')">Condiments</div>
+    <div class="tab" onclick="switchTab('ingredients')">Ingredients</div>
   </div>
 
   <!-- Breakfast -->
   <div id="tab-breakfast" class="tab-content active">
-    <table><thead><tr><th>Name</th><th>Notes</th><th>Actions</th></tr></thead>
+    <table><thead><tr><th>Name</th><th>Ingredient</th><th>Notes</th><th>Actions</th></tr></thead>
     <tbody id="tbody-breakfast"></tbody></table>
     <div class="add-form">
       <label>Name (max 18)<input id="breakfast-name" maxlength="18" placeholder="Idli" oninput="countChars(this)"><span class="char-count" id="breakfast-name-count">0/18</span></label>
+      <label>Ingredient<select id="breakfast-ingredient"><option value="">— none —</option></select></label>
       <label>Notes<input id="breakfast-notes" class="wide" placeholder="Optional"></label>
       <button class="btn-add" onclick="addFood('breakfast')">Add</button>
     </div>
@@ -60,10 +63,11 @@
 
   <!-- Curries -->
   <div id="tab-curries" class="tab-content">
-    <table><thead><tr><th>Name</th><th>Notes</th><th>Actions</th></tr></thead>
+    <table><thead><tr><th>Name</th><th>Ingredient</th><th>Notes</th><th>Actions</th></tr></thead>
     <tbody id="tbody-curries"></tbody></table>
     <div class="add-form">
       <label>Name (max 18)<input id="curries-name" maxlength="18" placeholder="Tomato Pappu" oninput="countChars(this)"><span class="char-count" id="curries-name-count">0/18</span></label>
+      <label>Ingredient<select id="curries-ingredient"><option value="">— none —</option></select></label>
       <label>Notes<input id="curries-notes" class="wide" placeholder="Optional"></label>
       <button class="btn-add" onclick="addFood('curries')">Add</button>
     </div>
@@ -71,10 +75,11 @@
 
   <!-- Snacks -->
   <div id="tab-snacks" class="tab-content">
-    <table><thead><tr><th>Name</th><th>Notes</th><th>Actions</th></tr></thead>
+    <table><thead><tr><th>Name</th><th>Ingredient</th><th>Notes</th><th>Actions</th></tr></thead>
     <tbody id="tbody-snacks"></tbody></table>
     <div class="add-form">
       <label>Name (max 18)<input id="snacks-name" maxlength="18" placeholder="Punugulu" oninput="countChars(this)"><span class="char-count" id="snacks-name-count">0/18</span></label>
+      <label>Ingredient<select id="snacks-ingredient"><option value="">— none —</option></select></label>
       <label>Notes<input id="snacks-notes" class="wide" placeholder="Optional"></label>
       <button class="btn-add" onclick="addFood('snacks')">Add</button>
     </div>
@@ -82,12 +87,22 @@
 
   <!-- Desserts -->
   <div id="tab-desserts" class="tab-content">
-    <table><thead><tr><th>Name</th><th>Notes</th><th>Actions</th></tr></thead>
+    <table><thead><tr><th>Name</th><th>Ingredient</th><th>Notes</th><th>Actions</th></tr></thead>
     <tbody id="tbody-desserts"></tbody></table>
     <div class="add-form">
       <label>Name (max 18)<input id="desserts-name" maxlength="18" placeholder="Payasam" oninput="countChars(this)"><span class="char-count" id="desserts-name-count">0/18</span></label>
+      <label>Ingredient<select id="desserts-ingredient"><option value="">— none —</option></select></label>
       <label>Notes<input id="desserts-notes" class="wide" placeholder="Optional"></label>
       <button class="btn-add" onclick="addFood('desserts')">Add</button>
+    </div>
+  </div>
+
+  <!-- Ingredients -->
+  <div id="tab-ingredients" class="tab-content">
+    <div class="condiments-list" id="ingredients-list"></div>
+    <div class="add-form">
+      <label>Name<input id="ingredient-name" placeholder="e.g. coconut"></label>
+      <button class="btn-add" onclick="addIngredient()">Add</button>
     </div>
   </div>
 
@@ -103,41 +118,60 @@
 
 <script>
 const CATS = ['breakfast', 'curries', 'snacks', 'desserts'];
+let allIngredients = [];
+
+async function loadIngredientSelects() {
+  const res = await fetch('/api/ingredients');
+  allIngredients = (await res.json()).map(i => i.name);
+  CATS.forEach(cat => {
+    const sel = document.getElementById(cat + '-ingredient');
+    const current = sel.value;
+    sel.innerHTML = '<option value="">— none —</option>' +
+      allIngredients.map(i => `<option value="${esc(i)}">${esc(i)}</option>`).join('');
+    sel.value = current;
+  });
+}
 
 function switchTab(cat) {
   document.querySelectorAll('.tab').forEach((t, i) => {
-    const cats = [...CATS, 'condiments'];
+    const cats = [...CATS, 'condiments', 'ingredients'];
     t.classList.toggle('active', cats[i] === cat);
   });
   document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
   document.getElementById('tab-' + cat).classList.add('active');
-  if (cat === 'condiments') loadCondiments(); else loadFoods(cat);
+  if (cat === 'condiments') loadCondiments();
+  else if (cat === 'ingredients') loadIngredients();
+  else loadFoods(cat);
 }
 
 async function loadFoods(cat) {
   const res = await fetch('/api/foods/' + cat);
   const items = await res.json();
+
   const tbody = document.getElementById('tbody-' + cat);
   tbody.innerHTML = items.map(item => `
     <tr id="row-${cat}-${item.id}">
       <td>${esc(item.name)}</td>
+      <td>${item.ingredient ? `<span class="ingredient-badge">${esc(item.ingredient)}</span>` : ''}</td>
       <td>${esc(item.notes)}</td>
       <td>
-        <button class="btn btn-edit" onclick="editFood('${cat}', ${item.id}, '${esc2(item.name)}', '${esc2(item.notes)}')">Edit</button>
+        <button class="btn btn-edit" onclick="editFood('${cat}', ${item.id}, '${esc2(item.name)}', '${esc2(item.ingredient)}', '${esc2(item.notes)}')">Edit</button>
         <button class="btn btn-delete" onclick="deleteFood('${cat}', ${item.id})">Del</button>
       </td>
     </tr>`).join('');
 }
 
 async function addFood(cat) {
-  const name  = document.getElementById(cat + '-name').value.trim();
-  const notes = document.getElementById(cat + '-notes').value.trim();
+  const name       = document.getElementById(cat + '-name').value.trim();
+  const ingredient = document.getElementById(cat + '-ingredient').value;
+  const notes      = document.getElementById(cat + '-notes').value.trim();
   if (!name) return;
   await fetch('/api/foods/' + cat, {
     method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({ name, notes })
+    body: JSON.stringify({ name, ingredient, notes })
   });
   document.getElementById(cat + '-name').value = '';
+  document.getElementById(cat + '-ingredient').value = '';
   document.getElementById(cat + '-notes').value = '';
   loadFoods(cat);
 }
@@ -148,11 +182,15 @@ async function deleteFood(cat, id) {
   loadFoods(cat);
 }
 
-function editFood(cat, id, name, notes) {
+function editFood(cat, id, name, ingredient, notes) {
+  const ingOptions = ['', ...allIngredients].map(i =>
+    `<option value="${esc(i)}" ${i === ingredient ? 'selected' : ''}>${i || '— none —'}</option>`
+  ).join('');
   const row = document.getElementById('row-' + cat + '-' + id);
   row.innerHTML = `
-    <td><input id="e-name" value="${esc(name)}" style="width:160px"></td>
-    <td><input id="e-notes" value="${esc(notes)}" style="width:260px"></td>
+    <td><input id="e-name" value="${esc(name)}" style="width:140px" maxlength="18"></td>
+    <td><select id="e-ingredient" style="width:130px">${ingOptions}</select></td>
+    <td><input id="e-notes" value="${esc(notes)}" style="width:220px"></td>
     <td>
       <button class="btn btn-edit" onclick="saveFood('${cat}', ${id})">Save</button>
       <button class="btn btn-delete" onclick="loadFoods('${cat}')">Cancel</button>
@@ -160,11 +198,12 @@ function editFood(cat, id, name, notes) {
 }
 
 async function saveFood(cat, id) {
-  const name  = document.getElementById('e-name').value.trim();
-  const notes = document.getElementById('e-notes').value.trim();
+  const name       = document.getElementById('e-name').value.trim();
+  const ingredient = document.getElementById('e-ingredient').value;
+  const notes      = document.getElementById('e-notes').value.trim();
   await fetch('/api/foods/' + cat + '/' + id, {
     method: 'PUT', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({ name, notes })
+    body: JSON.stringify({ name, ingredient, notes })
   });
   loadFoods(cat);
 }
@@ -193,6 +232,35 @@ async function deleteCondiment(id) {
   loadCondiments();
 }
 
+async function loadIngredients() {
+  const res = await fetch('/api/ingredients');
+  const items = await res.json();
+  document.getElementById('ingredients-list').innerHTML = items.map(i =>
+    `<div class="condiment-tag">${esc(i.name)}<button onclick="deleteIngredient(${i.id})" title="Remove">×</button></div>`
+  ).join('');
+}
+
+async function addIngredient() {
+  const name = document.getElementById('ingredient-name').value.trim();
+  if (!name) return;
+  const res = await fetch('/api/ingredients', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({ name })
+  });
+  if (res.ok) {
+    document.getElementById('ingredient-name').value = '';
+    await loadIngredientSelects();
+    loadIngredients();
+  }
+}
+
+async function deleteIngredient(id) {
+  if (!confirm('Delete this ingredient?')) return;
+  await fetch('/api/ingredients/' + id, { method: 'DELETE' });
+  await loadIngredientSelects();
+  loadIngredients();
+}
+
 function countChars(input) {
   const counter = document.getElementById(input.id + '-count');
   if (!counter) return;
@@ -204,7 +272,7 @@ function countChars(input) {
 function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
 function esc2(s) { return String(s).replace(/'/g,"\\'").replace(/"/g,'\\"'); }
 
-loadFoods('breakfast');
+loadIngredientSelects().then(() => loadFoods('breakfast'));
 </script>
 </body>
 </html>
