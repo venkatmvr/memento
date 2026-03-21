@@ -101,13 +101,14 @@ int main(void) {
                     cyw43_arch_enable_sta_mode();
                     wifi_inited = true;
                 }
-                oled_print("Connecting...", "Joining AP...", "", "");
+
+                oled_print("WiFi", "Connecting...", "", "");
                 wifi_connected = wifi_connect(WIFI_TIMEOUT);
                 if (wifi_connected) {
                     oled_print("WiFi OK", wifi_get_ip(), "", "");
                     sleep_ms(800);
                 } else {
-                    char errbuf[20];
+                    char errbuf[24];
                     snprintf(errbuf, sizeof(errbuf), "err=%d", wifi_last_err);
                     oled_print("WiFi failed", errbuf, "", "");
                     sleep_ms(1500);

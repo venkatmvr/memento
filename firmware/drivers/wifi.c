@@ -33,16 +33,15 @@ bool wifi_connect(uint32_t timeout_ms) {
     // ret=0 → fully up; ret=2 (CYW43_LINK_NOIP) → joined but DHCP pending — both OK
     if (ret != 0 && ret != 2) return false;
 
-    // Wait for DHCP
+    // Wait for DHCP — poll netif_default for a non-zero IP
     absolute_time_t deadline = make_timeout_time_ms(8000);
     while (!netif_default || ip4_addr_isany_val(*netif_ip4_addr(netif_default))) {
         if (absolute_time_diff_us(get_absolute_time(), deadline) <= 0) {
-            wifi_last_err = 2; // still NOIP
+            wifi_last_err = 2;
             return false;
         }
         sleep_ms(100);
     }
-
     ip4addr_ntoa_r(netif_ip4_addr(netif_default), ip_str, sizeof(ip_str));
     return true;
 }

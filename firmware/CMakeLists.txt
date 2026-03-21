@@ -71,9 +71,13 @@ if(NOT DEFINED HOST_PORT)
     set(HOST_PORT "9091")
 endif()
 
-target_compile_definitions(picomate PRIVATE
+# Credentials must reach drivers (wifi.c) AND picomate (main.c)
+target_compile_definitions(drivers PUBLIC
     WIFI_SSID="${WIFI_SSID}"
     WIFI_PASS="${WIFI_PASS}"
+)
+
+target_compile_definitions(picomate PRIVATE
     HOST_IP="${HOST_IP}"
     HOST_PORT=${HOST_PORT}
     PICO_STDIO_USB_CONNECT_WAIT_TIMEOUT_MS=2000
