@@ -1,6 +1,17 @@
+# Firmware build artifacts
 build/
+firmware/build/
 *.uf2
 *.elf
 *.bin
 *.map
+
+# Rust server
+target/
+server/manager.log
+
+# Database (runtime data — init with: sqlite3 data/food.db < data/init_db.sql)
+data/food.db
+
+# macOS
 .DS_Store

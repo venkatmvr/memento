@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# flash.sh — PicoMate C SDK build + flash tool
+# flash.sh — PicoMate monorepo build + deploy tool
 #
 # Commands:
-#   ./flash.sh              — build + flash via BOOTSEL (default)
-#   ./flash.sh build        — build only, no flash
-#   ./flash.sh server       — start food-manager API on :9091 in background
+#   ./flash.sh              — build firmware + flash to Pico W via BOOTSEL
+#   ./flash.sh build        — build firmware only (no flash)
+#   ./flash.sh server       — start food-manager API server on :9091
 #   ./flash.sh help         — show this message
 #
-# Credentials (pass as env vars or they fall back to placeholders):
+# Firmware credentials (pass as env vars):
 #   WIFI_SSID, WIFI_PASS, HOST_IP, HOST_PORT
 
 set -euo pipefail
 cd "$(dirname "$0")"
+REPO_ROOT="$(pwd)"
 
 WIFI_SSID="${WIFI_SSID:-myssid}"
 WIFI_PASS="${WIFI_PASS:-mypassword}"
@@ -28,9 +29,9 @@ usage() {
 }
 
 build() {
-  echo "==> Building picomate (Release)..."
-  mkdir -p build
-  cd build
+  echo "==> Building firmware (Release)..."
+  mkdir -p firmware/build
+  cd firmware/build
   cmake .. \
       -DWIFI_SSID="$WIFI_SSID" \
       -DWIFI_PASS="$WIFI_PASS" \
@@ -40,8 +41,8 @@ build() {
       -DPICO_BOARD=pico_w \
       -DCMAKE_BUILD_TYPE=Release
   make -j"$(sysctl -n hw.logicalcpu 2>/dev/null || echo 4)"
-  cd ..
-  echo "    $(ls -lh build/picomate.uf2 | awk '{print $5, $9}')"
+  cd "$REPO_ROOT"
+  echo "    $(ls -lh firmware/build/picomate.uf2 | awk '{print $5, $9}')"
 }
 
 wait_for_bootsel() {
@@ -53,13 +54,13 @@ wait_for_bootsel() {
   echo ""
   while [ ! -d "${BOOTSEL_VOLUME}" ]; do sleep 0.5; printf "."; done
   echo ""
-  sleep 1   # let macOS finish mounting
+  sleep 1
   echo "  Pico W detected."
 }
 
 flash_uf2() {
   wait_for_bootsel
-  local uf2="build/picomate.uf2"
+  local uf2="firmware/build/picomate.uf2"
   echo "==> Flashing ${uf2}..."
   python3 - "${uf2}" "${BOOTSEL_VOLUME}" <<'FLASH_PY'
 import sys, os
@@ -99,13 +100,12 @@ case "${cmd}" in
     build
     ;;
   server)
-    FOOD_DIR="${HOME}/projects/rust/food"
-    LOG="${FOOD_DIR}/manager.log"
+    LOG="${REPO_ROOT}/server/manager.log"
     if pgrep -f "food-manager" > /dev/null 2>&1; then
       echo "==> food-manager already running (PID $(pgrep -f food-manager))"
     else
       echo "==> Starting food-manager on :9091 (log: ${LOG})"
-      (cd "${FOOD_DIR}" && cargo run --release -p food-manager >> "${LOG}" 2>&1) &
+      (cd "${REPO_ROOT}" && cargo run --release -p food-manager >> "${LOG}" 2>&1) &
       disown
       sleep 2
       if pgrep -f "food-manager" > /dev/null 2>&1; then
