@@ -5,6 +5,7 @@
 // Call encoder_init() once, then encoder_get_delta() each loop.
 
 void encoder_init(void);
+void encoder_deinit(void);
 
 // Returns accumulated delta since last call (positive=CW, negative=CCW)
 int encoder_get_delta(void);

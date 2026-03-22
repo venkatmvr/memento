@@ -8,6 +8,10 @@
 #include "pico/stdlib.h"
 #include "pico/cyw43_arch.h"
 #include "hardware/i2c.h"
+#include "hardware/xosc.h"
+#include "hardware/pll.h"
+#include "hardware/clocks.h"
+#include "hardware/pio.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -95,6 +99,65 @@ static bool do_fetch_browse(void) {
     return browse_parse_ingredients(browse_raw, &browse_ingr);
 }
 
+// ─── Dormant mode (XOSC dormant, PIR GP28 rising edge wakeup) ─────────────────
+
+static void enter_dormant(void) {
+    // 1. Tear down WiFi (biggest power draw)
+    if (wifi_connected) { wifi_disconnect(); }
+    wifi_connected = false;
+    wifi_inited    = false;
+    cyw43_arch_deinit();
+
+    // 2. Silence outputs
+    oled_power(false);
+    buzzer_off();
+    rgb_write(0, 0, 0);
+
+    // 3. Stop PIO state machines and unclaim them
+    rgb_deinit();
+    encoder_deinit();
+    pio_clear_instruction_memory(pio1);   // free slots so re-add works on wake
+
+    // 4. Configure GP28 rising edge as dormant wakeup source
+    gpio_set_dormant_irq_enabled(PIR_PIN, GPIO_IRQ_EDGE_RISE, true);
+
+    // 5. Enter dormant — CPU halts here until PIR fires (~1mA total)
+    xosc_dormant();
+}
+
+static void exit_dormant(void) {
+    // 1. Restore PLLs and system clock (125 MHz)
+    pll_init(pll_sys, 1, 1500 * MHZ, 6, 2);
+    pll_init(pll_usb, 1,  480 * MHZ, 5, 2);
+    set_sys_clock_pll(1500 * MHZ, 6, 2);
+
+    // 2. Clear dormant IRQ
+    gpio_acknowledge_irq(PIR_PIN, GPIO_IRQ_EDGE_RISE);
+    gpio_set_dormant_irq_enabled(PIR_PIN, GPIO_IRQ_EDGE_RISE, false);
+
+    // 3. CYW43 MUST be first peripheral re-init on Pico W
+    cyw43_arch_init();
+
+    // 4. I2C0 (OLED)
+    i2c_init(i2c0, 400 * 1000);
+    gpio_set_function(16, GPIO_FUNC_I2C);
+    gpio_set_function(17, GPIO_FUNC_I2C);
+    gpio_pull_up(16);
+    gpio_pull_up(17);
+
+    // 5. All other peripherals
+    oled_init();
+    rgb_init();
+    encoder_init();
+    button_init();
+    buzzer_init();
+
+    // 6. PIR pin
+    gpio_init(PIR_PIN);
+    gpio_set_dir(PIR_PIN, GPIO_IN);
+    gpio_pull_down(PIR_PIN);
+}
+
 // ─── Main ──────────────────────────────────────────────────────────────────────
 
 int main(void) {
@@ -113,6 +176,7 @@ int main(void) {
     oled_print("Food Menu", "Starting...", "", "");
 
     rgb_init();
+    rgb_write(0, 0, 0);  // keep LED off
     encoder_init();
     button_init();
     buzzer_init();
@@ -152,17 +216,14 @@ int main(void) {
         sleep_ms(10);
         uint32_t now_ms = to_ms_since_boot(get_absolute_time());
 
-        // ── PIR + OLED timeout ─────────────────────────────────────────────────
-        if (gpio_get(PIR_PIN)) {
-            if (!oled_on) {
-                oled_power(true);
-                oled_on = true;
-                menu_draw(&menu);
-            }
-            last_activity_ms = now_ms;
-        } else if (oled_on && (now_ms - last_activity_ms) >= OLED_TIMEOUT_MS) {
-            oled_power(false);
+        // ── OLED timeout → dormant sleep, wake on PIR ─────────────────────────
+        if (oled_on && (now_ms - last_activity_ms) >= OLED_TIMEOUT_MS) {
             oled_on = false;
+            enter_dormant();        // halts here until PIR fires
+            exit_dormant();         // clocks + peripherals restored
+            oled_on = true;
+            last_activity_ms = to_ms_since_boot(get_absolute_time());
+            menu_draw(&menu);
         }
 
         // ── Encoder rotation ───────────────────────────────────────────────────
@@ -175,9 +236,6 @@ int main(void) {
                     seed = (uint32_t)((int32_t)seed + delta);
                     generate_menu(seed, has_live ? &live_data : NULL, &menu);
                     menu_draw(&menu);
-                    uint8_t r, g, b;
-                    rgb_wheel((uint8_t)seed, &r, &g, &b);
-                    rgb_write(r, g, b);
                     break;
                 }
                 case UI_INGREDIENT_LIST: {
