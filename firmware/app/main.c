@@ -9,9 +9,9 @@
 #include "pico/cyw43_arch.h"
 #include "hardware/i2c.h"
 #include "hardware/xosc.h"
-#include "hardware/pll.h"
 #include "hardware/clocks.h"
 #include "hardware/pio.h"
+#include "pico/runtime_init.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -118,18 +118,30 @@ static void enter_dormant(void) {
     encoder_deinit();
     pio_clear_instruction_memory(pio1);   // free slots so re-add works on wake
 
-    // 4. Configure GP28 rising edge as dormant wakeup source
+    // 4. Switch clk_sys off PLL to XOSC directly — REQUIRED before xosc_dormant().
+    //    xosc_dormant() just stops XOSC with no pre-flight; if clk_sys is still
+    //    sourced from pll_sys (which needs XOSC), the PLL glitches and clock state
+    //    corrupts over repeated sleep/wake cycles causing eventual hang.
+    clock_configure(clk_ref,
+        CLOCKS_CLK_REF_CTRL_SRC_VALUE_XOSC_CLKSRC, 0,
+        XOSC_MHZ * MHZ, XOSC_MHZ * MHZ);
+    clock_configure(clk_sys,
+        CLOCKS_CLK_SYS_CTRL_SRC_VALUE_CLK_REF, 0,
+        XOSC_MHZ * MHZ, XOSC_MHZ * MHZ);
+
+    // 5. Configure GP28 rising edge as dormant wakeup source
     gpio_set_dormant_irq_enabled(PIR_PIN, GPIO_IRQ_EDGE_RISE, true);
 
-    // 5. Enter dormant — CPU halts here until PIR fires (~1mA total)
+    // 6. Enter dormant — CPU halts here until PIR fires (~1mA total)
     xosc_dormant();
 }
 
 static void exit_dormant(void) {
-    // 1. Restore PLLs and system clock (125 MHz)
-    pll_init(pll_sys, 1, 1500 * MHZ, 6, 2);
-    pll_init(pll_usb, 1,  480 * MHZ, 5, 2);
-    set_sys_clock_pll(1500 * MHZ, 6, 2);
+    // 1. Full clock restore — PLLs + all derived clocks (clk_sys, clk_peri,
+    //    clk_usb, clk_adc). Using clocks_init() is critical: manual pll_init +
+    //    set_sys_clock_pll only restores clk_sys and leaves clk_peri/clk_usb
+    //    running at wrong frequencies after repeated wake cycles.
+    clocks_init();
 
     // 2. Clear dormant IRQ
     gpio_acknowledge_irq(PIR_PIN, GPIO_IRQ_EDGE_RISE);
