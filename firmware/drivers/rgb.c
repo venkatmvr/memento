@@ -20,6 +20,11 @@ void rgb_init(void) {
     ws2812_program_init(RGB_PIO, RGB_SM, offset, RGB_PIN, RGB_FREQ, false);
 }
 
+void rgb_deinit(void) {
+    pio_sm_set_enabled(RGB_PIO, RGB_SM, false);
+    pio_sm_unclaim(RGB_PIO, RGB_SM);
+}
+
 void rgb_write(uint8_t r, uint8_t g, uint8_t b) {
     // WS2812 expects GRB byte order, top 24 bits of 32-bit word
     uint32_t word = ((uint32_t)dim(g) << 24)

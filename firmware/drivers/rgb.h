@@ -3,6 +3,7 @@
 
 // WS2812 single-pixel driver on PIO1 SM0, GP22
 void rgb_init(void);
+void rgb_deinit(void);
 void rgb_write(uint8_t r, uint8_t g, uint8_t b);
 
 // 256-step hue wheel → r,g,b

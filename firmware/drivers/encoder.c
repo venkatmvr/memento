@@ -29,6 +29,12 @@ void encoder_init(void) {
     quadrature_encoder_program_init(ENC_PIO, ENC_SM, offset, ENC_PIN_BASE);
 }
 
+void encoder_deinit(void) {
+    pio_sm_set_enabled(ENC_PIO, ENC_SM, false);
+    pio_sm_unclaim(ENC_PIO, ENC_SM);
+    accumulated = 0;
+}
+
 int encoder_get_delta(void) {
     // Drain FIFO and accumulate direction
     while (!pio_sm_is_rx_fifo_empty(ENC_PIO, ENC_SM)) {
