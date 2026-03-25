@@ -146,6 +146,18 @@ void buttons_init(void) {
     xTaskCreate(buttons_task, "buttons", 2048, NULL, 5, NULL);
 }
 
+void buttons_sleep_prepare(void) {
+    // AW9523 INT register: 0=interrupt enabled, 1=masked.
+    aw_write(0x06, 0xFF);           // mask all PORT 0 interrupts
+    aw_write(0x07, ~BTN_BIT_OK);   // enable only OK (P1_3), mask rest
+
+    // Reading input registers clears any pending interrupt (deasserts /INT).
+    uint8_t dummy;
+    aw_read(AW_REG_IN0, &dummy);
+    aw_read(AW_REG_IN1, &dummy);
+    ESP_LOGI(TAG, "sleep: AW9523 INT armed for OK button, pending INT cleared");
+}
+
 bool buttons_get_event(button_event_t *evt, uint32_t timeout_ms) {
     TickType_t ticks = (timeout_ms == UINT32_MAX)
                        ? portMAX_DELAY
