@@ -7,6 +7,7 @@
 
 #include "pico/stdlib.h"
 #include "pico/cyw43_arch.h"
+#include "lwip/netif.h"
 #include "hardware/i2c.h"
 #include "hardware/xosc.h"
 #include "hardware/clocks.h"
@@ -37,7 +38,8 @@
 #define LONG_PRESS_MS   500    // ms threshold for long press
 #define BEEP_MS         80     // quick beep duration
 #define PIR_PIN         28     // AS312 PIR sensor, active-high
-#define OLED_TIMEOUT_MS (2 * 60 * 1000)  // 2 minutes
+#define OLED_TIMEOUT_MS   (2 * 60 * 1000)  // 2 minutes → dormant
+#define BROWSE_TIMEOUT_MS (30 * 1000)      // 30s inactivity → back to daily menu
 
 static bool wifi_inited    = false;
 static bool wifi_connected = false;
@@ -62,7 +64,8 @@ static bool ensure_wifi(void) {
         sleep_ms(800);
     } else {
         char errbuf[24];
-        snprintf(errbuf, sizeof(errbuf), "err=%d", wifi_last_err);
+        snprintf(errbuf, sizeof(errbuf), "err=%d netif=%s", wifi_last_err,
+                 netif_default ? "ok" : "null");
         oled_print("WiFi failed", errbuf, "", "");
         sleep_ms(1500);
     }
@@ -227,6 +230,12 @@ int main(void) {
     while (true) {
         sleep_ms(10);
         uint32_t now_ms = to_ms_since_boot(get_absolute_time());
+
+        // ── Browse sub-screen timeout → back to daily menu ────────────────────
+        if (ui_state != UI_DAILY_MENU && (now_ms - last_activity_ms) >= BROWSE_TIMEOUT_MS) {
+            ui_state = UI_DAILY_MENU;
+            menu_draw(&menu);
+        }
 
         // ── OLED timeout → dormant sleep, wake on PIR ─────────────────────────
         if (oled_on && (now_ms - last_activity_ms) >= OLED_TIMEOUT_MS) {

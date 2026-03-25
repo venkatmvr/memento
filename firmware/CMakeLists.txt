@@ -61,14 +61,16 @@ target_include_directories(picomate PRIVATE
 target_link_libraries(picomate drivers)
 
 # ── WiFi credentials (pass via cmake -D or flash.sh) ─────────────────────────
-if(NOT DEFINED WIFI_SSID)
-    set(WIFI_SSID "myssid")
+# Hard error on placeholders — prevents silent wrong-credential builds.
+# Flash with: WIFI_SSID="..." WIFI_PASS="..." HOST_IP="..." ./flash.sh
+if(NOT DEFINED WIFI_SSID OR WIFI_SSID STREQUAL "myssid")
+    message(FATAL_ERROR "WIFI_SSID not set.\n  Run: WIFI_SSID=\"hunter-2.4\" WIFI_PASS=\"<password>\" HOST_IP=\"192.168.1.195\" ./flash.sh")
 endif()
-if(NOT DEFINED WIFI_PASS)
-    set(WIFI_PASS "mypassword")
+if(NOT DEFINED WIFI_PASS OR WIFI_PASS STREQUAL "mypassword")
+    message(FATAL_ERROR "WIFI_PASS not set.\n  Run: WIFI_SSID=\"hunter-2.4\" WIFI_PASS=\"<password>\" HOST_IP=\"192.168.1.195\" ./flash.sh")
 endif()
-if(NOT DEFINED HOST_IP)
-    set(HOST_IP "192.168.1.100")
+if(NOT DEFINED HOST_IP OR HOST_IP STREQUAL "192.168.1.100")
+    message(FATAL_ERROR "HOST_IP not set.\n  Run: WIFI_SSID=\"hunter-2.4\" WIFI_PASS=\"<password>\" HOST_IP=\"192.168.1.195\" ./flash.sh")
 endif()
 if(NOT DEFINED HOST_PORT)
     set(HOST_PORT "9091")

@@ -42,3 +42,29 @@ CMake `target_compile_definitions` for `WIFI_SSID`/`WIFI_PASS` must be set
 Otherwise the credentials don't propagate to `wifi.c` inside the library.
 
 Verify with: `strings picomate.elf | grep <your_ssid>`
+
+---
+
+## WiFi "failed err=2" After Clean Build = Placeholder Credentials Baked In
+
+**Symptom:** WiFi fails with `err=2` (NOIP/DHCP timeout), `netif=ok`. Looks like
+a DHCP bug. It's not — the Pico is connecting with `myssid`/`mypassword`.
+
+**Root cause:** Running `./flash.sh` without env vars silently uses placeholder
+defaults. The Pico associates to some AP (or fails silently) and DHCP never
+completes because the credentials are wrong.
+
+**How to flash correctly:**
+```bash
+WIFI_SSID="hunter-2.4" WIFI_PASS="<password>" HOST_IP="192.168.1.195" ./flash.sh
+```
+
+**Verify before chasing firmware bugs:**
+```bash
+strings firmware/build/picomate.elf | grep hunter
+```
+If it prints nothing, the binary has wrong credentials — rebuild with env vars.
+
+**Prevention:** CMakeLists.txt now hard-errors if placeholder credentials are
+used, so a bare `./flash.sh` will fail at configure time rather than silently
+shipping wrong credentials.
