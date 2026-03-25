@@ -109,6 +109,7 @@ static void enter_dormant(void) {
     if (wifi_connected) { wifi_disconnect(); }
     wifi_connected = false;
     wifi_inited    = false;
+    wifi_cache_persist();   // save BSSID+IP to flash before deinit — survives power reset
     cyw43_arch_deinit();
 
     // 2. Silence outputs
@@ -180,6 +181,7 @@ int main(void) {
 
     // CYW43 arch init — MUST come before any other peripheral init on Pico W
     cyw43_arch_init();
+    wifi_cache_load();   // restore BSSID+IP from flash → fast reconnect on first press
 
     // I2C0: OLED (SDA=GP16, SCL=GP17)
     i2c_init(i2c0, 400 * 1000);
@@ -373,6 +375,7 @@ int main(void) {
                         } else {
                             wifi_disconnect();
                             wifi_connected = false;
+                            wifi_cache_clear();   // stale IP likely — force full reconnect
                             oled_print("Server unreach.", "WiFi off", "Offline menu", "");
                             sleep_ms(2000);
                             generate_menu(seed, has_live ? &live_data : NULL, &menu);

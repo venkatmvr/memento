@@ -68,3 +68,64 @@ If it prints nothing, the binary has wrong credentials — rebuild with env vars
 **Prevention:** CMakeLists.txt now hard-errors if placeholder credentials are
 used, so a bare `./flash.sh` will fail at configure time rather than silently
 shipping wrong credentials.
+
+---
+
+## WiFi Fast Reconnect — Skip Scan + Skip DHCP for Battery Power
+
+**Problem:** Cold-boot WiFi connect takes ~35s (scan + DHCP). On a battery device
+waking from dormant every few minutes, this kills power budget and UX.
+
+**Root cause of slow DHCP:** `cyw43_arch_wifi_connect_timeout_ms` returns `ret=2`
+(joined AP, DHCP still pending) after 10s. Our DHCP wait adds 15-25s more.
+On cold boot, first attempt often fails with `-7` (AP timing) requiring a retry,
+pushing total to 35s+. Second user attempt always succeeds instantly because DHCP
+completed in background — the device was connected all along, just our timeout fired.
+
+**Solution — two-level cache in wifi.c:**
+
+1. **Skip AP scan** — cache the AP's BSSID after first join. Use `cyw43_wifi_join()`
+   with BSSID + `CYW43_CHANNEL_NONE` directly, bypassing the SSID scan. Saves 2-4s.
+
+2. **Skip DHCP** — cache IP/netmask/gateway after first successful DHCP. On reconnect,
+   call `dhcp_stop()` + `netif_set_addr()` to set IP statically. Saves 25-30s.
+
+Combined result: reconnect drops from ~35s → ~1-2s (WPA2 handshake only).
+
+**Flash persistence** — cache also written to last 4KB flash sector so it survives
+power resets. Written at dormant entry (WiFi already torn down — safe to disable
+interrupts for flash erase/program). Loaded at boot before first connect.
+
+```c
+// Boot sequence
+cyw43_arch_init();
+wifi_cache_load();      // reads flash → if valid, first connect is also fast
+
+// Dormant entry (after wifi_disconnect + cyw43_arch_deinit)
+wifi_cache_persist();   // ~50ms flash write, safe with interrupts disabled
+cyw43_arch_deinit();
+```
+
+**Cache lifecycle:**
+
+| Event | What happens |
+|---|---|
+| Power on (first ever) | Flash has no magic → `cache.valid=false` |
+| First WiFi connect | Full scan + DHCP (~35s), RAM cache populated |
+| OLED timeout → dormant | `wifi_cache_persist()` writes to flash, then sleep |
+| PIR wake (same session) | RAM cache valid → fast connect ~1-2s |
+| **Power reset** | Flash magic matches → `cache.valid=true` immediately |
+| First connect after reset | Fast path: BSSID join + static IP → **~1-2s** |
+| Server unreachable | `wifi_cache_clear()` wipes RAM + flash → next connect does full DHCP |
+
+**Key SDK APIs used:**
+- `cyw43_wifi_join(&cyw43_state, ssid_len, ssid, key_len, key, auth, bssid, CYW43_CHANNEL_NONE)` — direct BSSID join
+- `cyw43_wifi_get_bssid(&cyw43_state, bssid[6])` — read connected AP MAC
+- `dhcp_stop(netif_default)` + `netif_set_addr(netif, &ip, &mask, &gw)` — static IP
+- `flash_range_erase(offset, FLASH_SECTOR_SIZE)` + `flash_range_program(offset, buf, FLASH_PAGE_SIZE)` — persist to flash
+- Flash offset: `PICO_FLASH_SIZE_BYTES - FLASH_SECTOR_SIZE` (last 4KB sector)
+- **Interrupts must be disabled during flash write** — only safe when WiFi is torn down
+
+**Rule:** Never write to flash while WiFi background arch is active — CYW43 uses
+hardware alarms/IRQs that will be blocked for the ~50ms erase+program duration,
+risking dropped beacons and connection loss.

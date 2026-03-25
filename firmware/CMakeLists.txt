@@ -45,6 +45,8 @@ target_link_libraries(drivers PUBLIC
     hardware_xosc
     hardware_pll
     hardware_clocks
+    hardware_flash
+    hardware_sync
     pico_cyw43_arch_lwip_threadsafe_background
 )
 

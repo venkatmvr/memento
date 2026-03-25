@@ -12,8 +12,17 @@ void wifi_arch_init(void);
 // Returns true on success
 bool wifi_connect(uint32_t timeout_ms);
 
-// Disconnect from AP (leave)
+// Disconnect from AP (leave); cache preserved for fast reconnect on next wake
 void wifi_disconnect(void);
+
+// Load cache from flash (call once at boot before first connect)
+void wifi_cache_load(void);
+
+// Persist cache to flash (call at dormant entry — WiFi must already be torn down)
+void wifi_cache_persist(void);
+
+// Invalidate RAM + flash cache (call on server-unreachable — forces full reconnect)
+void wifi_cache_clear(void);
 
 // Get IP string (valid after wifi_connect returns true)
 const char *wifi_get_ip(void);
