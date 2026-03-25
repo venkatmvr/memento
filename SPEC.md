@@ -53,6 +53,7 @@ low-power operation — it spends most of its life in deep sleep and wakes on mo
 - When WiFi is unavailable or server is unreachable the device shall continue operating
 - The offline menu shall be generated from food data compiled into the firmware
 - The offline menu shall be visually indistinguishable from the live menu
+- Every compilation the latest food database from sqlite.db would be incorporated into binary
 
 ### FR-05 — Ingredient Browser
 - A long encoder button press shall enter the ingredient browser
