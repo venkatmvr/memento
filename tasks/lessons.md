@@ -108,15 +108,21 @@ cyw43_arch_deinit();
 
 **Cache lifecycle:**
 
-| Event | What happens |
+| Event | Connect time |
 |---|---|
-| Power on (first ever) | Flash has no magic → `cache.valid=false` |
-| First WiFi connect | Full scan + DHCP (~35s), RAM cache populated |
-| OLED timeout → dormant | `wifi_cache_persist()` writes to flash, then sleep |
-| PIR wake (same session) | RAM cache valid → fast connect ~1-2s |
-| **Power reset** | Flash magic matches → `cache.valid=true` immediately |
-| First connect after reset | Fast path: BSSID join + static IP → **~1-2s** |
-| Server unreachable | `wifi_cache_clear()` wipes RAM + flash → next connect does full DHCP |
+| First ever power-on (no flash cache) | ~35s — full scan + DHCP |
+| First successful connect | Cache written to flash immediately |
+| **Any power-on after first connect** | **~1-2s** — flash cache valid |
+| PIR wake from dormant (same session) | ~1-2s — RAM cache valid |
+| OLED timeout → dormant | `wifi_cache_persist()` also written at dormant entry |
+| Server unreachable | `wifi_cache_clear()` wipes RAM + flash → next is full DHCP |
+
+**The 35s cold start only ever happens once** — the very first time the device
+connects to WiFi. After that, power it off at any time and it comes back fast.
+
+**Gotcha:** Originally cache was only written at dormant entry. Power cycling
+before dormant still caused 35s on next boot. Fix: call `wifi_cache_persist()`
+immediately after every successful slow-path connect.
 
 **Key SDK APIs used:**
 - `cyw43_wifi_join(&cyw43_state, ssid_len, ssid, key_len, key, auth, bssid, CYW43_CHANNEL_NONE)` — direct BSSID join
