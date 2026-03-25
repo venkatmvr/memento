@@ -6,11 +6,15 @@
 #include "esp_log.h"
 #include <string.h>
 #include <stdio.h>
+#include "esp_system.h"
 
 static const char *TAG = "app_food";
 
 static food_ctx_t s_ctx;
 static fsm_t      s_fsm;
+// Raw browse response body — copied on set_live_data, parsed on demand in act_enter_foods
+#define BROWSE_BODY_CAP (32 * 1024)
+static char s_browse_body[BROWSE_BODY_CAP];
 
 // ── Scroll helpers ────────────────────────────────────────────────────────
 
@@ -105,8 +109,14 @@ static void act_enter_foods(void *ctx) {
              c->ingredients.items[c->sel_ingredient],
              cat_labels[c->sel_category]);
 
-    // foods already parsed from browse_parse_foods when WiFi added (Phase 5)
-    // For now foods is empty → shows "(none)"
+    // Parse foods on demand from the stored browse body
+    memset(&c->foods, 0, sizeof(c->foods));
+    if (s_browse_body[0]) {
+        browse_parse_foods(s_browse_body,
+                           c->ingredients.items[c->sel_ingredient],
+                           c->sel_category,
+                           &c->foods);
+    }
     browse_draw_foods(title, &c->foods, c->cursor, c->scroll);
 }
 
@@ -185,11 +195,27 @@ static void food_on_event(event_id_t event) {
 
 static void food_on_tick(uint32_t now_ms) {
     (void)now_ms;
-    // Phase 7: inactivity timeout → deep sleep
+    // Inactivity timeout handled by main.c shell
 }
 
 static void food_deinit(void) {
     // Nothing to clean up yet
+}
+
+void app_food_set_live_data(const MenuData *menu, const char *browse_body) {
+    if (menu) {
+        s_ctx.menu_data     = *menu;
+        s_ctx.has_live_data = true;
+    }
+    if (browse_body && browse_body[0]) {
+        strlcpy(s_browse_body, browse_body, BROWSE_BODY_CAP);
+        bool ok = browse_parse_ingredients(s_browse_body, &s_ctx.ingredients);
+        ESP_LOGI(TAG, "ingredients parsed=%d count=%d", ok, s_ctx.ingredients.count);
+    }
+    // Redraw current state with live data
+    if (fsm_state(&s_fsm) == FOOD_S_DAILY_MENU) {
+        act_daily_draw(&s_ctx);
+    }
 }
 
 const app_t app_food = {
