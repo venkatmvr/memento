@@ -135,3 +135,44 @@ immediately after every successful slow-path connect.
 **Rule:** Never write to flash while WiFi background arch is active — CYW43 uses
 hardware alarms/IRQs that will be blocked for the ~50ms erase+program duration,
 risking dropped beacons and connection loss.
+
+---
+
+## ESP32-S3 Deep Sleep — GPIO0 Is the Only Reliable Wakeup Button on Memento
+
+**Board:** Adafruit Memento (#5420)
+
+**Problem:** Trying to use OK button (AW9523, GPIO expander) for deep sleep wakeup.
+
+**Root cause:** AW9523 buttons are behind I2C — I2C powers down during deep sleep.
+GPIO3 (shared IRQ net: AW9523 /INT + LIS3DH INT1) cannot be used because:
+- LIS3DH INT1 is **push-pull active-high** (not open-drain)
+- Not asserting = drives GPIO3 **LOW** — so GPIO3 is always LOW at rest
+- AW9523 open-drain INT cannot override LIS3DH push-pull LOW
+
+**Only option:** GPIO0 (Shutter/cheese button, front face of board) — the only
+direct RTC-capable GPIO wired to a user button on Memento.
+
+**Spurious wake fix:** GPIO0 has no external pull-up. USB JTAG disconnect during
+sleep entry can glitch GPIO0 LOW, triggering immediate wake. Fix:
+1. Enable internal pull-up + keep RTC peripherals on during sleep
+2. On EXT0 wake: check GPIO0 level. If HIGH → spurious, re-enter sleep immediately
+
+```c
+// sleep_init() — called at top of app_main() before any other init
+case ESP_SLEEP_WAKEUP_EXT0:
+    gpio0_input_pullup();
+    vTaskDelay(pdMS_TO_TICKS(5));
+    if (gpio_get_level(GPIO_NUM_0) == 1) {
+        // Spurious wake — skip full boot, go back to sleep
+        esp_sleep_enable_ext0_wakeup(GPIO_NUM_0, 0);
+        esp_deep_sleep_start();
+    }
+```
+
+**"Error: read failed: Device not configured"** in monitor after sleep entry is normal —
+USB serial drops when chip powers down. Not a firmware error.
+
+**Rule:** On Memento, accept GPIO0 (Shutter) as the sleep wakeup button.
+ULP-RISC-V polling AW9523 is the only path to using other buttons, but it is
+significantly more complex.
