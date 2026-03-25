@@ -61,6 +61,10 @@ typedef struct {
 // Initialise I2C, AW9523, speaker unmute, start poll task.
 void buttons_init(void);
 
+// Call before sleep_enter(). Arms AW9523 interrupt on OK button only so
+// GPIO3 (AW9523 /INT) goes LOW when OK is pressed, waking the ESP32.
+void buttons_sleep_prepare(void);
+
 // Read one event (blocks up to timeout_ms; pass portMAX_DELAY to wait forever).
 // Returns true if an event was received, false on timeout.
 bool buttons_get_event(button_event_t *evt, uint32_t timeout_ms);

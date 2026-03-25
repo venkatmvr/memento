@@ -27,3 +27,8 @@ typedef struct {
 
 // app_t instance — pass to shell
 extern const app_t app_food;
+
+// Called from main after WiFi fetch succeeds.
+// browse_body: raw /api/browse/packed response — copied internally and used
+// on-demand for browse_parse_foods() when user enters food list view.
+void app_food_set_live_data(const MenuData *menu, const char *browse_body);
