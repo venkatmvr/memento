@@ -13,5 +13,14 @@ server/manager.log
 # Database (runtime data — init with: sqlite3 data/food.db < data/init_db.sql)
 data/food.db
 
+# Claude memory (machine-local)
+.claude/
+
+# Build cache
+firmware/.cache/
+
+# Root-level db copy
+food.db
+
 # macOS
 .DS_Store
