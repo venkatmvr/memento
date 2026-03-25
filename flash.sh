@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# flash.sh — PicoMate monorepo build + deploy tool
+# flash.sh — Memento monorepo build + deploy tool
 #
 # Commands:
-#   ./flash.sh              — build firmware + flash to Pico W via BOOTSEL
+#   ./flash.sh              — build firmware + flash to Memento
 #   ./flash.sh build        — build firmware only (no flash)
+#   ./flash.sh monitor      — open serial monitor (Ctrl+] to exit)
 #   ./flash.sh server       — start food-manager API server on :9091
 #   ./flash.sh help         — show this message
 #
@@ -18,8 +19,20 @@ WIFI_SSID="${WIFI_SSID:-myssid}"
 WIFI_PASS="${WIFI_PASS:-mypassword}"
 HOST_IP="${HOST_IP:-192.168.1.100}"
 HOST_PORT="${HOST_PORT:-9091}"
-BOOTSEL_VOLUME="/Volumes/RPI-RP2"
-SDK_PATH="$HOME/.pico-sdk/sdk/2.2.0"
+
+# Source ESP-IDF if not already in PATH
+if ! command -v idf.py &>/dev/null; then
+    source ~/esp/esp-idf/export.sh
+fi
+
+# Auto-detect Memento USB port
+PORT="${PORT:-}"
+if [ -z "$PORT" ]; then
+    PORT=$(ls /dev/cu.usbmodem* 2>/dev/null | head -1)
+fi
+if [ -z "$PORT" ]; then
+    PORT=$(ls /dev/cu.SLAB_USBtoUART* 2>/dev/null | head -1)
+fi
 
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -29,61 +42,23 @@ usage() {
 }
 
 build() {
-  echo "==> Building firmware (Release)..."
-  mkdir -p firmware/build
-  cd firmware/build
-  cmake .. \
-      -DWIFI_SSID="$WIFI_SSID" \
-      -DWIFI_PASS="$WIFI_PASS" \
-      -DHOST_IP="$HOST_IP" \
-      -DHOST_PORT="$HOST_PORT" \
-      -DPICO_SDK_PATH="$SDK_PATH" \
-      -DPICO_BOARD=pico_w \
-      -DCMAKE_BUILD_TYPE=Release
-  make -j"$(sysctl -n hw.logicalcpu 2>/dev/null || echo 4)"
-  cd "$REPO_ROOT"
-  echo "    $(ls -lh firmware/build/picomate.uf2 | awk '{print $5, $9}')"
+  echo "==> Building firmware..."
+  cd "${REPO_ROOT}/firmware"
+  idf.py build
+  cd "${REPO_ROOT}"
+  echo "==> Build complete."
 }
 
-wait_for_bootsel() {
-  if [ -d "${BOOTSEL_VOLUME}" ]; then return 0; fi
-  echo ""
-  echo "  *** BOOTSEL mode required ***"
-  echo "  Hold BOOTSEL button, plug USB, then release."
-  echo "  Waiting for ${BOOTSEL_VOLUME}..."
-  echo ""
-  while [ ! -d "${BOOTSEL_VOLUME}" ]; do sleep 0.5; printf "."; done
-  echo ""
-  sleep 1
-  echo "  Pico W detected."
-}
-
-flash_uf2() {
-  wait_for_bootsel
-  local uf2="firmware/build/picomate.uf2"
-  echo "==> Flashing ${uf2}..."
-  python3 - "${uf2}" "${BOOTSEL_VOLUME}" <<'FLASH_PY'
-import sys, os
-src, dst = sys.argv[1], os.path.join(sys.argv[2], os.path.basename(sys.argv[1]))
-size = os.path.getsize(src)
-written = 0
-with open(src, 'rb') as fin, open(dst, 'wb') as fout:
-    while True:
-        data = fin.read(65536)
-        if not data: break
-        fout.write(data)
-        written += len(data)
-        print(f'\r  {written//1024}K / {size//1024}K ({written*100//size}%)', end='', flush=True)
-    fout.flush(); os.fsync(fout.fileno())
-print(f'\n  Write complete ({written} bytes).')
-FLASH_PY
-  for i in $(seq 1 10); do
-    sleep 1
-    if [ ! -d "${BOOTSEL_VOLUME}" ]; then
-      echo "==> Done. Pico W rebooted."; return 0
-    fi
-  done
-  echo "WARNING: volume still mounted after 10s — verify flash manually." >&2
+flash_esp() {
+  if [ -z "$PORT" ]; then
+    echo "ERROR: Memento not found. Plug it in and try again."
+    echo "  Available ports: $(ls /dev/cu.* 2>/dev/null | tr '\n' ' ')"
+    exit 1
+  fi
+  echo "==> Flashing to $PORT..."
+  cd "${REPO_ROOT}/firmware"
+  idf.py -p "$PORT" flash
+  cd "${REPO_ROOT}"
 }
 
 # ─── Commands ────────────────────────────────────────────────────────────────
@@ -94,10 +69,16 @@ shift || true
 case "${cmd}" in
   flash)
     build
-    flash_uf2
+    flash_esp
     ;;
   build)
     build
+    ;;
+  monitor)
+    if [ -z "$PORT" ]; then echo "ERROR: no port found"; exit 1; fi
+    cd "${REPO_ROOT}/firmware"
+    idf.py -p "$PORT" monitor
+    cd "${REPO_ROOT}"
     ;;
   server)
     LOG="${REPO_ROOT}/server/manager.log"
