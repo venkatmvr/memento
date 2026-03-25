@@ -172,7 +172,8 @@ bool wifi_connect(uint32_t timeout_ms) {
     }
 
     ip4addr_ntoa_r(netif_ip4_addr(netif_default), ip_str, sizeof(ip_str));
-    cache_save_ram();   // RAM cache for dormant wakes this session
+    cache_save_ram();     // RAM cache for dormant wakes this session
+    wifi_cache_persist(); // flash cache — survives power cut at any time
     return true;
 }
 
