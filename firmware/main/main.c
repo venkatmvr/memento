@@ -57,6 +57,10 @@ static void switch_app(const app_t *next) {
 
 static volatile int s_inactive_secs = 0;
 
+// Apps call this to prevent the inactivity sleep timer from firing
+// (e.g. deck app keeps device awake during BLE pairing / key sending)
+void shell_reset_activity(void) { s_inactive_secs = 0; }
+
 static void tick_cb(void *arg) {
     (void)arg;
     s_inactive_secs++;

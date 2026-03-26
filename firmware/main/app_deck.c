@@ -228,9 +228,14 @@ static void deck_on_event(event_id_t event) {
     // EVT_LEFT and EVT_SELECT handled by shell
 }
 
+// Declared in main.c — resets the inactivity sleep timer
+extern void shell_reset_activity(void);
+
 static void deck_on_tick(uint32_t now_ms) {
     (void)now_ms;
-    // Refresh status row in case BLE state changed between callbacks
+    // Deck app stays awake indefinitely: user may be pairing, connected, or
+    // about to send a key. Sleep only resumes after returning to home screen.
+    shell_reset_activity();
     draw_status_row();
 }
 
