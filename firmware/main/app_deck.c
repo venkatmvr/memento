@@ -159,15 +159,16 @@ static void on_ble_connect(bool connected) {
 static void deck_init(void) {
     s_cursor = 0;
     s_sent   = false;
-    s_state  = ble_hid_is_connected() ? DECK_S_CONNECTED :
-               ble_hid_is_bonded()    ? DECK_S_DISCONNECTED :
-                                        DECK_S_PAIRING;
+    // Init BLE first — ble_hid_is_bonded() requires NimBLE store to be ready
+    ble_hid_set_connect_cb(on_ble_connect);
+    ble_hid_init();
+
+    s_state = ble_hid_is_connected() ? DECK_S_CONNECTED :
+              ble_hid_is_bonded()    ? DECK_S_DISCONNECTED :
+                                       DECK_S_PAIRING;
 
     display_fill(COLOR_BLACK);
     draw_all();
-
-    ble_hid_set_connect_cb(on_ble_connect);
-    ble_hid_init();  // no-op after first call, resumes advertising
 
     ESP_LOGI(TAG, "deck app init, state=%d bonded=%d", s_state, ble_hid_is_bonded());
 }

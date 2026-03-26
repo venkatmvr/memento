@@ -425,6 +425,7 @@ bool ble_hid_is_connected(void)
 
 bool ble_hid_is_bonded(void)
 {
+    if (!s_initialized) return false;
     int count = 0;
     ble_store_util_count(BLE_STORE_OBJ_TYPE_OUR_SEC, &count);
     return count > 0;
