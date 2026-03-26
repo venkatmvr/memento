@@ -128,12 +128,8 @@ void app_main(void) {
 
     ESP_LOGI(TAG, "Memento booted (button_wake=%d)", sleep_was_button_wake());
 
-    // Show home screen immediately
+    // Show home screen immediately — WiFi fetch is lazy (only when Food opens)
     s_app->init();
-
-    // Fetch live data in background (blocks ~5-30 s, shows status on display)
-    fetch_live_data();
-    s_app->init();   // redraw home screen after fetch completes
     s_inactive_secs = 0;
 
     // 1 Hz tick for inactivity tracking
@@ -174,7 +170,11 @@ void app_main(void) {
         // If home app just selected an app, launch it
         if (s_app == &app_home) {
             const app_t *sel = app_home_get_selection();
-            if (sel) switch_app(sel);
+            if (sel) {
+                // Lazy WiFi fetch — only when Food app is opened, first time only
+                if (sel == &app_food) fetch_live_data();
+                switch_app(sel);
+            }
         }
     }
 }
