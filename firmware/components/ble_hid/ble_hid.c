@@ -222,10 +222,12 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status == 0) {
             s_conn_handle = event->connect.conn_handle;
-            ESP_LOGI(TAG, "connected, conn=%d", s_conn_handle);
-            // Request security / bonding from our side
-            ble_gap_security_initiate(s_conn_handle);
-            if (s_connect_cb) s_connect_cb(true);
+            ESP_LOGI(TAG, "LE connected, conn=%d — waiting for encryption", s_conn_handle);
+            // Do NOT call ble_gap_security_initiate() here.
+            // macOS drives service discovery then initiates pairing on its own
+            // timeline. Calling security_initiate() while macOS is still doing
+            // GATT discovery causes both sides to collide and the link drops.
+            // Connected state is signalled to the app only after BLE_GAP_EVENT_ENC_CHANGE.
         } else {
             ESP_LOGW(TAG, "connect failed status=%d, restarting adv", event->connect.status);
             s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
@@ -237,12 +239,20 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
         ESP_LOGI(TAG, "disconnected, reason=%d", event->disconnect.reason);
         s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
         if (s_connect_cb) s_connect_cb(false);
-        start_advertising();  // auto-reconnect: re-advertise
+        start_advertising();  // re-advertise so macOS can reconnect
         break;
 
     case BLE_GAP_EVENT_ENC_CHANGE:
-        ESP_LOGI(TAG, "encryption change, conn=%d status=%d",
-                 event->enc_change.conn_handle, event->enc_change.status);
+        // Encryption established — HID reports can now be sent.
+        // Signal connected only here, not on raw LE connect.
+        if (event->enc_change.status == 0) {
+            ESP_LOGI(TAG, "encrypted — HID ready, conn=%d", event->enc_change.conn_handle);
+            if (s_connect_cb) s_connect_cb(true);
+        } else {
+            ESP_LOGW(TAG, "encryption failed status=%d", event->enc_change.status);
+            // Disconnect and re-advertise; macOS will retry
+            ble_gap_terminate(s_conn_handle, BLE_ERR_AUTH_FAIL);
+        }
         break;
 
     case BLE_GAP_EVENT_REPEAT_PAIRING: {
