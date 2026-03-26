@@ -176,3 +176,42 @@ USB serial drops when chip powers down. Not a firmware error.
 **Rule:** On Memento, accept GPIO0 (Shutter) as the sleep wakeup button.
 ULP-RISC-V polling AW9523 is the only path to using other buttons, but it is
 significantly more complex.
+
+---
+
+## WS2812 NeoPixel — LED Latches Across Deep Sleep (Known Bug, Low Priority)
+
+**Board:** Adafruit Memento — NeoPixel on GPIO1 (back face, not user-visible)
+
+**Symptom:** LED shows residual color (yellow → green) after entering deep sleep,
+despite `neopixel_off()` bit-banging 24 zero bits before sleep.
+
+**Root cause (layered):**
+
+1. **DFS timing bug (fixed):** Cycle counts for WS2812 bit-bang were hardcoded for
+   240 MHz. ESP-IDF DFS clocks CPU to 80 MHz when WiFi is idle. At 80 MHz,
+   96 cycles = 1.2 µs → looks like T1H → all bits read as 1 → white.
+   **Fix:** Use `ets_get_cpu_frequency()` from ROM to scale cycle counts to actual MHz.
+
+2. **gpio_config race (fixed):** `gpio_config()` takes ~8–10 µs during which GPIO1
+   floats HIGH. WS2812 picks this up as 8 garbage bits in the Green channel → green.
+   **Fix:** Add 100 µs LOW reset after gpio_config to flush garbage before transmission.
+
+3. **Deep sleep GPIO float (open bug):** After the zero frame is sent correctly,
+   `esp_deep_sleep_start()` shuts down digital GPIO drivers. GPIO1 (non-RTC GPIO)
+   floats HIGH. WS2812 latches ghost data → shows green during sleep.
+   `gpio_hold_en(GPIO_NUM_1)` was tried but did not resolve the issue.
+
+**Why it's low priority:** NeoPixel is on the **back face** of Memento — not
+visible during normal use. The device wakes correctly; LED clears on next boot.
+
+**Fix paths to investigate:**
+- Use `RTC_GPIO` hold: GPIO1 is not an RTC GPIO on ESP32-S3 — requires ULP or
+  routing data line through an RTC-capable GPIO
+- Use `led_strip` managed component (idf_component.yml) + send zeros via RMT
+  *before* WiFi connects (no GDMA conflict at boot) and *after* WiFi disconnects
+  (no conflict at sleep entry)
+- Tie GPIO1 LOW via hardware (series resistor + FET) controlled by another GPIO
+  that IS RTC-capable and can be held LOW during sleep
+
+**Reference:** `firmware/components/sleep/sleep.c` → `neopixel_off()` + `sleep_enter()`

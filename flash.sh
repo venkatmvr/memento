@@ -11,7 +11,7 @@
 # Firmware credentials (pass as env vars):
 #   WIFI_SSID, WIFI_PASS, HOST_IP, HOST_PORT
 
-set -euo pipefail
+set -uo pipefail
 cd "$(dirname "$0")"
 REPO_ROOT="$(pwd)"
 
@@ -22,16 +22,19 @@ HOST_PORT="${HOST_PORT:-9091}"
 
 # Source ESP-IDF if not already in PATH
 if ! command -v idf.py &>/dev/null; then
-    source ~/esp/esp-idf/export.sh
+    source ~/esp/esp-idf/export.sh 2>&1 || true
+fi
+
+if ! command -v idf.py &>/dev/null; then
+    echo "ERROR: idf.py not found after sourcing export.sh" >&2
+    exit 1
 fi
 
 # Auto-detect Memento USB port
 PORT="${PORT:-}"
+PORT=$(ls /dev/cu.usbmodem* 2>/dev/null | head -1 || true)
 if [ -z "$PORT" ]; then
-    PORT=$(ls /dev/cu.usbmodem* 2>/dev/null | head -1)
-fi
-if [ -z "$PORT" ]; then
-    PORT=$(ls /dev/cu.SLAB_USBtoUART* 2>/dev/null | head -1)
+    PORT=$(ls /dev/cu.SLAB_USBtoUART* 2>/dev/null | head -1 || true)
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -42,9 +45,10 @@ usage() {
 }
 
 build() {
-  echo "==> Building firmware..."
+  echo "==> Building firmware (WIFI_SSID=${WIFI_SSID} HOST_IP=${HOST_IP})..."
   cd "${REPO_ROOT}/firmware"
-  idf.py build
+  idf.py reconfigure || { echo "ERROR: reconfigure failed"; exit 1; }
+  idf.py build       || { echo "ERROR: build failed"; exit 1; }
   cd "${REPO_ROOT}"
   echo "==> Build complete."
 }

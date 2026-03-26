@@ -161,32 +161,40 @@ static const fsm_transition_t food_table[] = {
     { FOOD_S_INGREDIENT_LIST, EVT_UP,     FOOD_S_INGREDIENT_LIST, act_ing_up,           NULL },
     { FOOD_S_INGREDIENT_LIST, EVT_DOWN,   FOOD_S_INGREDIENT_LIST, act_ing_down,         NULL },
     { FOOD_S_INGREDIENT_LIST, EVT_OK,     FOOD_S_CATEGORY_SELECT, act_enter_categories, NULL },
-    { FOOD_S_INGREDIENT_LIST, EVT_SELECT, FOOD_S_DAILY_MENU,      act_daily_draw,       NULL },
+    { FOOD_S_INGREDIENT_LIST, EVT_LEFT,   FOOD_S_DAILY_MENU,      act_daily_draw,       NULL },
 
     // Category select
     { FOOD_S_CATEGORY_SELECT, EVT_UP,     FOOD_S_CATEGORY_SELECT, act_cat_up,           NULL },
     { FOOD_S_CATEGORY_SELECT, EVT_DOWN,   FOOD_S_CATEGORY_SELECT, act_cat_down,         NULL },
     { FOOD_S_CATEGORY_SELECT, EVT_OK,     FOOD_S_FOOD_LIST,       act_enter_foods,      NULL },
-    { FOOD_S_CATEGORY_SELECT, EVT_SELECT, FOOD_S_INGREDIENT_LIST, act_back_to_ingredients, NULL },
+    { FOOD_S_CATEGORY_SELECT, EVT_LEFT,   FOOD_S_INGREDIENT_LIST, act_back_to_ingredients, NULL },
 
     // Food list
     { FOOD_S_FOOD_LIST,       EVT_UP,     FOOD_S_FOOD_LIST,       act_food_up,          NULL },
     { FOOD_S_FOOD_LIST,       EVT_DOWN,   FOOD_S_FOOD_LIST,       act_food_down,        NULL },
-    { FOOD_S_FOOD_LIST,       EVT_SELECT, FOOD_S_CATEGORY_SELECT, act_enter_categories, NULL },
+    { FOOD_S_FOOD_LIST,       EVT_LEFT,   FOOD_S_CATEGORY_SELECT, act_enter_categories, NULL },
 };
 
 // ── app_t interface ───────────────────────────────────────────────────────
 
 static void food_init(void) {
-    memset(&s_ctx, 0, sizeof(s_ctx));
-    s_ctx.seed = 1;   // Phase 5 will set this to today's date
+    // Reset only navigation state — preserve live data (menu_data, ingredients,
+    // has_live_data) which are fetched once at boot and must survive re-init
+    // when the user switches back to this app from the home screen.
+    s_ctx.cursor         = 0;
+    s_ctx.scroll         = 0;
+    s_ctx.sel_ingredient = 0;
+    s_ctx.sel_category   = 0;
+    memset(&s_ctx.foods, 0, sizeof(s_ctx.foods));
+    if (s_ctx.seed == 0) s_ctx.seed = 1;
 
     fsm_init(&s_fsm, FOOD_S_DAILY_MENU,
              food_table, sizeof(food_table) / sizeof(food_table[0]),
              &s_ctx);
 
     act_daily_draw(&s_ctx);
-    ESP_LOGI(TAG, "food app init, seed=%lu", (unsigned long)s_ctx.seed);
+    ESP_LOGI(TAG, "food app init, seed=%lu live=%d ingr=%d",
+             (unsigned long)s_ctx.seed, s_ctx.has_live_data, s_ctx.ingredients.count);
 }
 
 static void food_on_event(event_id_t event) {

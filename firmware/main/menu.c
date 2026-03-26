@@ -203,23 +203,40 @@ static void draw_row(int row, const char *text, uint16_t fg, uint16_t bg) {
 
 // ── Public draw functions ─────────────────────────────────────────────────
 
+// Category background colors — signify meal type at a glance, no labels needed
+#define COLOR_PEACH   RGB565(255, 180, 140)   // Snack
+#define COLOR_PURPLE  RGB565(128,   0, 192)   // Dessert
+
 void menu_draw(const DailyMenu *m, uint32_t seed) {
     display_fill(COLOR_BLACK);
 
+    // Row 0: header
     char header[COLS + 1];
     snprintf(header, sizeof(header), "Daily Menu  #%lu", (unsigned long)seed);
     draw_row(0, header, COLOR_CYAN, COLOR_BLACK);
 
-    draw_row(2,  "Breakfast:",        COLOR_YELLOW, COLOR_BLACK);
-    draw_row(3,  m->breakfast,        COLOR_WHITE,  COLOR_BLACK);
-    draw_row(5,  "Lunch:",            COLOR_YELLOW, COLOR_BLACK);
-    draw_row(6,  m->curry,            COLOR_WHITE,  COLOR_BLACK);
-    draw_row(7,  m->condiment,        COLOR_GRAY,   COLOR_BLACK);
-    draw_row(9,  "Snack:",            COLOR_YELLOW, COLOR_BLACK);
-    draw_row(10, m->snack,            COLOR_WHITE,  COLOR_BLACK);
-    draw_row(12, "Dessert:",          COLOR_YELLOW, COLOR_BLACK);
-    draw_row(13, m->dessert,          COLOR_WHITE,  COLOR_BLACK);
-    draw_row(14, "<seed>  OK:browse", COLOR_DGRAY,  COLOR_BLACK);
+    // Rows 1-3: Breakfast — yellow background
+    draw_row(1, m->breakfast, COLOR_BLACK, COLOR_YELLOW);
+    draw_row(2, "",           COLOR_BLACK, COLOR_YELLOW);
+    draw_row(3, "",           COLOR_BLACK, COLOR_YELLOW);
+
+    // Rows 4-6: Lunch — orange background (curry + condiment)
+    draw_row(4, m->curry,     COLOR_BLACK, COLOR_ORANGE);
+    draw_row(5, m->condiment, COLOR_BLACK, COLOR_ORANGE);
+    draw_row(6, "",           COLOR_BLACK, COLOR_ORANGE);
+
+    // Rows 7-9: Snack — peach background
+    draw_row(7, m->snack, COLOR_BLACK, COLOR_PEACH);
+    draw_row(8, "",       COLOR_BLACK, COLOR_PEACH);
+    draw_row(9, "",       COLOR_BLACK, COLOR_PEACH);
+
+    // Rows 10-12: Dessert — purple background
+    draw_row(10, m->dessert, COLOR_WHITE, COLOR_PURPLE);
+    draw_row(11, "",         COLOR_WHITE, COLOR_PURPLE);
+    draw_row(12, "",         COLOR_WHITE, COLOR_PURPLE);
+
+    // Row 14: hint
+    draw_row(14, "<seed>  OK:browse", COLOR_DGRAY, COLOR_BLACK);
 }
 
 void browse_draw_ingredients(const BrowseIngredients *list, int cursor, int scroll) {

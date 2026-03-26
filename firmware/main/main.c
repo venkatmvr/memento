@@ -1,5 +1,5 @@
 // main.c — Adafruit Memento firmware (ESP32-S3)
-// Phase 5: WiFi connect, HTTP fetch live data, deep sleep on inactivity
+// Multi-app shell: home screen → Food Menu / Meds / Stream Deck
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -13,6 +13,8 @@
 #include "sleep.h"
 #include "events.h"
 #include "app_food.h"
+#include "app_home.h"
+#include "audio.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -43,7 +45,13 @@ static const event_id_t btn_to_event[BTN_COUNT] = {
     [BTN_SELECT] = EVT_SELECT,
 };
 
-static const app_t *s_app = &app_food;
+static const app_t *s_app = &app_home;
+
+static void switch_app(const app_t *next) {
+    if (s_app->deinit) s_app->deinit();
+    s_app = next;
+    if (s_app->init) s_app->init();
+}
 
 // ── Tick timer ────────────────────────────────────────────────────────────
 
@@ -68,7 +76,6 @@ static void fetch_live_data(void) {
     if (!wifi_mgr_connect()) {
         menu_draw_status("WiFi failed", "Using offline data");
         vTaskDelay(pdMS_TO_TICKS(1500));
-        // Redraw current app screen (offline)
         s_app->init();
         return;
     }
@@ -116,16 +123,18 @@ void app_main(void) {
     sleep_init();   // log wakeup cause
     display_init();
     buttons_init();
+    audio_init();
     wifi_mgr_init();
 
     ESP_LOGI(TAG, "Memento booted (button_wake=%d)", sleep_was_button_wake());
 
-    // Show offline menu immediately so user has content right away
+    // Show home screen immediately
     s_app->init();
 
-    // Then fetch live data (blocks ~5-30 s)
+    // Fetch live data in background (blocks ~5-30 s, shows status on display)
     fetch_live_data();
-    s_inactive_secs = 0;   // start inactivity timer from when menu is ready
+    s_app->init();   // redraw home screen after fetch completes
+    s_inactive_secs = 0;
 
     // 1 Hz tick for inactivity tracking
     esp_timer_handle_t tick;
@@ -149,7 +158,23 @@ void app_main(void) {
         if (!got) continue;
         if (btn.type != BTN_EVT_PRESSED) continue;
 
-        s_inactive_secs = 0;   // reset inactivity on any button press
-        s_app->on_event(btn_to_event[btn.id]);
+        s_inactive_secs = 0;
+        audio_beep_ok();
+
+        event_id_t evt = btn_to_event[btn.id];
+
+        // Select = global home from any app
+        if (evt == EVT_SELECT && s_app != &app_home) {
+            switch_app(&app_home);
+            continue;
+        }
+
+        s_app->on_event(evt);
+
+        // If home app just selected an app, launch it
+        if (s_app == &app_home) {
+            const app_t *sel = app_home_get_selection();
+            if (sel) switch_app(sel);
+        }
     }
 }
