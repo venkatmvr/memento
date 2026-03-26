@@ -222,12 +222,12 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status == 0) {
             s_conn_handle = event->connect.conn_handle;
-            ESP_LOGI(TAG, "LE connected, conn=%d — waiting for encryption", s_conn_handle);
-            // Do NOT call ble_gap_security_initiate() here.
-            // macOS drives service discovery then initiates pairing on its own
-            // timeline. Calling security_initiate() while macOS is still doing
-            // GATT discovery causes both sides to collide and the link drops.
-            // Connected state is signalled to the app only after BLE_GAP_EVENT_ENC_CHANGE.
+            ESP_LOGI(TAG, "LE connected, conn=%d — initiating security", s_conn_handle);
+            // Initiate security so macOS doesn't sit idle waiting for us.
+            // Safe with legacy pairing (sm_sc=0): both sides converge on
+            // "Just Works" bonding without collision. With sm_sc=1 this
+            // collided with macOS's own security initiation and dropped.
+            ble_gap_security_initiate(s_conn_handle);
         } else {
             ESP_LOGW(TAG, "connect failed status=%d, restarting adv", event->connect.status);
             s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
@@ -369,15 +369,17 @@ void ble_hid_init(void)
         return;
     }
 
-    // Security: Just Works pairing with bonding, no MITM, Secure Connections
+    // Security: legacy "Just Works" pairing with bonding, no MITM.
+    // sm_sc=0 (legacy BLE 4.0 pairing) is more reliable with macOS than
+    // Secure Connections + No I/O, which some macOS versions reject.
     ble_hs_cfg.reset_cb          = ble_on_reset;
     ble_hs_cfg.sync_cb           = ble_on_sync;
     ble_hs_cfg.store_status_cb   = ble_store_util_status_rr;
     ble_hs_cfg.sm_io_cap         = BLE_SM_IO_CAP_NO_IO;
     ble_hs_cfg.sm_bonding        = 1;
-    ble_hs_cfg.sm_sc             = 1;
-    ble_hs_cfg.sm_our_key_dist   = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
-    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.sm_sc             = 0;   // legacy pairing — more compatible with macOS
+    ble_hs_cfg.sm_our_key_dist   = BLE_SM_PAIR_KEY_DIST_ENC;
+    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC;
 
     // Init built-in GAP and GATT services first
     ble_svc_gap_init();
