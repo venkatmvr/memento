@@ -7,7 +7,6 @@
 
 #include "ble_hid.h"
 #include "esp_log.h"
-#include "nvs_flash.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "host/ble_hs.h"
@@ -18,6 +17,9 @@
 #include <string.h>
 
 static const char *TAG = "ble_hid";
+
+// ── Forward declaration ───────────────────────────────────────────────────
+static void start_advertising(void);
 
 // ── Characteristic argument tags ─────────────────────────────────────────
 #define ARG_PROTOCOL_MODE   (void*)0
@@ -60,17 +62,19 @@ static const uint8_t s_report_map[] = {
 };
 
 // ── State ─────────────────────────────────────────────────────────────────
-static uint16_t          s_conn_handle   = BLE_HS_CONN_HANDLE_NONE;
-static uint16_t          s_report_handle = 0;
-static ble_hid_connect_cb_t s_connect_cb = NULL;
-static bool              s_initialized   = false;
-static bool              s_paused        = false;
+static uint16_t             s_conn_handle   = BLE_HS_CONN_HANDLE_NONE;
+static uint16_t             s_report_handle = 0;
+static ble_hid_connect_cb_t s_connect_cb    = NULL;
+static bool                 s_initialized   = false;
+static bool                 s_paused        = false;
 
 // ── GATT access callbacks ─────────────────────────────────────────────────
 
 static int chr_access_cb(uint16_t conn_handle, uint16_t attr_handle,
                          struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
+    (void)conn_handle; (void)attr_handle;
+
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
         if (arg == ARG_PROTOCOL_MODE) {
             uint8_t mode = 0x01;  // Report Protocol (not Boot)
@@ -109,6 +113,8 @@ static int chr_access_cb(uint16_t conn_handle, uint16_t attr_handle,
 static int dsc_access_cb(uint16_t conn_handle, uint16_t attr_handle,
                          struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
+    (void)conn_handle; (void)attr_handle;
+
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_DSC && arg == ARG_REPORT_REF_DSC) {
         // Report Reference: [Report ID=1, Report Type=Input(1)]
         static const uint8_t ref[] = {0x01, 0x01};
@@ -155,18 +161,18 @@ static const struct ble_gatt_svc_def s_gatt_svcs[] = {
             },
             // Input Report (0x2A4D) — keyboard key report
             {
-                .uuid       = BLE_UUID16_DECLARE(0x2A4D),
-                .access_cb  = chr_access_cb,
-                .arg        = ARG_INPUT_REPORT,
-                .val_handle = &s_report_handle,
-                .flags      = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
+                .uuid        = BLE_UUID16_DECLARE(0x2A4D),
+                .access_cb   = chr_access_cb,
+                .arg         = ARG_INPUT_REPORT,
+                .val_handle  = &s_report_handle,
+                .flags       = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
                 .descriptors = (struct ble_gatt_dsc_def[]) {
                     {
                         // Report Reference (0x2908): [ID=1, Type=Input]
-                        .uuid       = BLE_UUID16_DECLARE(0x2908),
-                        .att_flags  = BLE_ATT_F_READ,
-                        .access_cb  = dsc_access_cb,
-                        .arg        = ARG_REPORT_REF_DSC,
+                        .uuid      = BLE_UUID16_DECLARE(0x2908),
+                        .att_flags = BLE_ATT_F_READ,
+                        .access_cb = dsc_access_cb,
+                        .arg       = ARG_REPORT_REF_DSC,
                     },
                     { 0 }
                 },
@@ -205,64 +211,12 @@ static const struct ble_gatt_svc_def s_gatt_svcs[] = {
     { 0 }
 };
 
-// ── GAP advertising ───────────────────────────────────────────────────────
-
-static void start_advertising(void)
-{
-    if (s_paused) return;
-
-    struct ble_hs_adv_fields fields;
-    memset(&fields, 0, sizeof(fields));
-
-    fields.flags                 = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
-    fields.tx_pwr_lvl_is_present = 1;
-    fields.tx_pwr_lvl            = BLE_HS_ADV_TX_PWR_LVL_AUTO;
-
-    // HID keyboard appearance
-    fields.appearance            = 0x03C1;
-    fields.appearance_is_present = 1;
-
-    // Device name in advertising packet
-    static const char *dev_name = "Memento Deck";
-    fields.name            = (const uint8_t *)dev_name;
-    fields.name_len        = (uint8_t)strlen(dev_name);
-    fields.name_is_complete = 1;
-
-    // Include HID service UUID so macOS recognises it as a HID device
-    static const ble_uuid16_t hid_uuid = BLE_UUID16_INIT(0x1812);
-    fields.uuids16            = &hid_uuid;
-    fields.num_uuids16        = 1;
-    fields.uuids16_is_complete = 1;
-
-    int rc = ble_gap_adv_set_fields(&fields);
-    if (rc != 0) {
-        ESP_LOGE(TAG, "adv_set_fields failed: %d", rc);
-        return;
-    }
-
-    struct ble_gap_adv_params adv_params;
-    memset(&adv_params, 0, sizeof(adv_params));
-    adv_params.conn_mode = BLE_GAP_CONN_MODE_UND;
-    adv_params.disc_mode = BLE_GAP_DISC_MODE_GEN;
-
-    // Faster advertising interval for better UX (20-30 ms)
-    adv_params.itvl_min = BLE_GAP_ADV_ITVL_MS(20);
-    adv_params.itvl_max = BLE_GAP_ADV_ITVL_MS(30);
-
-    extern int ble_gap_event(struct ble_gap_event *, void *);
-    rc = ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, BLE_HS_FOREVER,
-                           &adv_params, ble_gap_event, NULL);
-    if (rc != 0 && rc != BLE_HS_EALREADY) {
-        ESP_LOGE(TAG, "adv_start failed: %d", rc);
-    } else {
-        ESP_LOGI(TAG, "advertising as \"%s\"", dev_name);
-    }
-}
-
 // ── GAP event handler ─────────────────────────────────────────────────────
 
-int ble_gap_event(struct ble_gap_event *event, void *arg)
+static int gap_event_cb(struct ble_gap_event *event, void *arg)
 {
+    (void)arg;
+
     switch (event->type) {
 
     case BLE_GAP_EVENT_CONNECT:
@@ -309,17 +263,67 @@ int ble_gap_event(struct ble_gap_event *event, void *arg)
     return 0;
 }
 
+// ── GAP advertising ───────────────────────────────────────────────────────
+
+static void start_advertising(void)
+{
+    if (s_paused) return;
+
+    struct ble_hs_adv_fields fields;
+    memset(&fields, 0, sizeof(fields));
+
+    fields.flags                 = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+    fields.tx_pwr_lvl_is_present = 1;
+    fields.tx_pwr_lvl            = BLE_HS_ADV_TX_PWR_LVL_AUTO;
+
+    // HID keyboard appearance (0x03C1)
+    fields.appearance            = 0x03C1;
+    fields.appearance_is_present = 1;
+
+    // Device name in advertising packet
+    static const char *dev_name = "Memento Deck";
+    fields.name             = (const uint8_t *)dev_name;
+    fields.name_len         = (uint8_t)strlen(dev_name);
+    fields.name_is_complete = 1;
+
+    // Include HID service UUID so macOS recognises it as a HID device
+    static const ble_uuid16_t hid_uuid = BLE_UUID16_INIT(0x1812);
+    fields.uuids16             = &hid_uuid;
+    fields.num_uuids16         = 1;
+    fields.uuids16_is_complete = 1;
+
+    int rc = ble_gap_adv_set_fields(&fields);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "adv_set_fields failed: %d", rc);
+        return;
+    }
+
+    struct ble_gap_adv_params adv_params;
+    memset(&adv_params, 0, sizeof(adv_params));
+    adv_params.conn_mode = BLE_GAP_CONN_MODE_UND;
+    adv_params.disc_mode = BLE_GAP_DISC_MODE_GEN;
+    adv_params.itvl_min  = BLE_GAP_ADV_ITVL_MS(20);
+    adv_params.itvl_max  = BLE_GAP_ADV_ITVL_MS(30);
+
+    rc = ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, BLE_HS_FOREVER,
+                           &adv_params, gap_event_cb, NULL);
+    if (rc != 0 && rc != BLE_HS_EALREADY) {
+        ESP_LOGE(TAG, "adv_start failed: %d", rc);
+    } else {
+        ESP_LOGI(TAG, "advertising as \"%s\"", dev_name);
+    }
+}
+
 // ── NimBLE host sync callback ─────────────────────────────────────────────
 
 static void ble_on_sync(void)
 {
-    // Ensure we have a valid public address (uses random if no public)
-    int rc = ble_hs_util_ensure_addr(0);
+    int rc = ble_hs_util_ensure_addr(0);  // prefer public address
     if (rc != 0) {
         ESP_LOGE(TAG, "ensure_addr failed: %d", rc);
         return;
     }
-    ESP_LOGI(TAG, "BLE stack ready");
+    ESP_LOGI(TAG, "BLE stack synced, starting advertising");
     start_advertising();
 }
 
@@ -332,6 +336,7 @@ static void ble_on_reset(int reason)
 
 static void ble_host_task(void *param)
 {
+    (void)param;
     ESP_LOGI(TAG, "BLE host task started");
     nimble_port_run();          // blocks until nimble_port_stop()
     nimble_port_freertos_deinit();
@@ -342,51 +347,53 @@ static void ble_host_task(void *param)
 void ble_hid_init(void)
 {
     if (s_initialized) {
-        // Already inited — just resume advertising
         ble_hid_resume();
         return;
     }
 
     ESP_LOGI(TAG, "initializing BLE HID keyboard");
 
-    int rc = nimble_port_init();
+    esp_err_t rc = nimble_port_init();
     if (rc != ESP_OK) {
         ESP_LOGE(TAG, "nimble_port_init failed: %d", rc);
         return;
     }
 
-    // Security: Just Works pairing with bonding, no MITM
-    ble_hs_cfg.reset_cb        = ble_on_reset;
-    ble_hs_cfg.sync_cb         = ble_on_sync;
-    ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
-    ble_hs_cfg.sm_io_cap       = BLE_SM_IO_CAP_NO_IO;
-    ble_hs_cfg.sm_bonding      = 1;
-    ble_hs_cfg.sm_sc           = 1;  // Secure Connections (BLE 4.2+)
-    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    // Security: Just Works pairing with bonding, no MITM, Secure Connections
+    ble_hs_cfg.reset_cb          = ble_on_reset;
+    ble_hs_cfg.sync_cb           = ble_on_sync;
+    ble_hs_cfg.store_status_cb   = ble_store_util_status_rr;
+    ble_hs_cfg.sm_io_cap         = BLE_SM_IO_CAP_NO_IO;
+    ble_hs_cfg.sm_bonding        = 1;
+    ble_hs_cfg.sm_sc             = 1;
+    ble_hs_cfg.sm_our_key_dist   = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
 
-    // Set device name (for Generic Access service)
-    rc = ble_svc_gap_device_name_set("Memento Deck");
-    assert(rc == 0);
-
-    // Init built-in GAP and GATT services
+    // Init built-in GAP and GATT services first
     ble_svc_gap_init();
     ble_svc_gatt_init();
 
-    // Register HID + Battery + Device Information services
-    rc = ble_gatts_count_cfg(s_gatt_svcs);
-    assert(rc == 0);
-    rc = ble_gatts_add_svcs(s_gatt_svcs);
-    assert(rc == 0);
+    // Set device name (must be after ble_svc_gap_init)
+    ble_svc_gap_device_name_set("Memento Deck");
 
-    // Bond store is initialized automatically by the ESP-IDF NimBLE port layer.
-    // ble_hs_cfg.store_status_cb above is sufficient.
+    // Register HID + Battery + Device Information services
+    int grc = ble_gatts_count_cfg(s_gatt_svcs);
+    if (grc != 0) {
+        ESP_LOGE(TAG, "gatts_count_cfg failed: %d", grc);
+        return;
+    }
+    grc = ble_gatts_add_svcs(s_gatt_svcs);
+    if (grc != 0) {
+        ESP_LOGE(TAG, "gatts_add_svcs failed: %d", grc);
+        return;
+    }
 
     s_initialized = true;
     s_paused      = false;
 
-    // Start host in a FreeRTOS task (pinned to core 0)
+    // Start NimBLE host task (pinned to core 0 via sdkconfig)
     nimble_port_freertos_init(ble_host_task);
+    ESP_LOGI(TAG, "NimBLE host task launched");
 }
 
 void ble_hid_pause(void)
