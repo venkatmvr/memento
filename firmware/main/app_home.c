@@ -3,6 +3,7 @@
 #include "app_home.h"
 #include "app_food.h"
 #include "app_meds.h"
+#include "app_deck.h"
 #include "display.h"
 #include "events.h"
 #include "esp_log.h"
@@ -22,7 +23,7 @@ typedef struct {
 static const home_entry_t s_entries[] = {
     { "Food Menu",    "Daily menu + browse", &app_food  },
     { "Meds",         "3-period reminder",    &app_meds  },
-    { "Stream Deck",  "Coming soon",          NULL       },
+    { "Stream Deck",  "BLE HID keyboard",    &app_deck  },
 };
 #define NUM_ENTRIES  (int)(sizeof(s_entries) / sizeof(s_entries[0]))
 

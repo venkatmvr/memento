@@ -1,0 +1,466 @@
+// ble_hid.c — BLE HID keyboard (HOGP) using NimBLE on ESP32-S3
+//
+// Services: HID (0x1812), Battery (0x180F), Device Information (0x180A)
+// HID report: 8-byte boot keyboard (modifier, reserved, 6 keycodes)
+// Pairing: "Just Works" (no I/O) with bonding; bond persists in NVS.
+// On disconnect: auto-restarts undirected advertising so macOS can reconnect.
+
+#include "ble_hid.h"
+#include "esp_log.h"
+#include "nvs_flash.h"
+#include "nimble/nimble_port.h"
+#include "nimble/nimble_port_freertos.h"
+#include "host/ble_hs.h"
+#include "host/util/util.h"
+#include "host/ble_store.h"
+#include "services/gap/ble_svc_gap.h"
+#include "services/gatt/ble_svc_gatt.h"
+#include <string.h>
+
+static const char *TAG = "ble_hid";
+
+// ── Characteristic argument tags ─────────────────────────────────────────
+#define ARG_PROTOCOL_MODE   (void*)0
+#define ARG_REPORT_MAP      (void*)1
+#define ARG_HID_INFO        (void*)2
+#define ARG_HID_CP          (void*)3
+#define ARG_INPUT_REPORT    (void*)4
+#define ARG_REPORT_REF_DSC  (void*)5
+#define ARG_BATTERY_LEVEL   (void*)6
+#define ARG_PNP_ID          (void*)7
+
+// ── HID Report Descriptor — standard 8-byte boot keyboard ────────────────
+static const uint8_t s_report_map[] = {
+    0x05, 0x01,  // Usage Page (Generic Desktop)
+    0x09, 0x06,  // Usage (Keyboard)
+    0xA1, 0x01,  // Collection (Application)
+    // Modifier keys — 8 x 1-bit flags
+    0x05, 0x07,  //   Usage Page (Key Codes)
+    0x19, 0xE0,  //   Usage Minimum (224) = Left Control
+    0x29, 0xE7,  //   Usage Maximum (231) = Right GUI
+    0x15, 0x00,  //   Logical Minimum (0)
+    0x25, 0x01,  //   Logical Maximum (1)
+    0x75, 0x01,  //   Report Size (1 bit)
+    0x95, 0x08,  //   Report Count (8)
+    0x81, 0x02,  //   Input (Data, Variable, Absolute)
+    // Reserved byte
+    0x75, 0x08,  //   Report Size (8 bits)
+    0x95, 0x01,  //   Report Count (1)
+    0x81, 0x01,  //   Input (Constant)
+    // Keycodes — 6 x 8-bit array entries
+    0x75, 0x08,  //   Report Size (8 bits)
+    0x95, 0x06,  //   Report Count (6)
+    0x15, 0x00,  //   Logical Minimum (0)
+    0x25, 0x73,  //   Logical Maximum (115)
+    0x05, 0x07,  //   Usage Page (Key Codes)
+    0x19, 0x00,  //   Usage Minimum (0)
+    0x29, 0x73,  //   Usage Maximum (115)
+    0x81, 0x00,  //   Input (Data, Array)
+    0xC0,        // End Collection
+};
+
+// ── State ─────────────────────────────────────────────────────────────────
+static uint16_t          s_conn_handle   = BLE_HS_CONN_HANDLE_NONE;
+static uint16_t          s_report_handle = 0;
+static ble_hid_connect_cb_t s_connect_cb = NULL;
+static bool              s_initialized   = false;
+static bool              s_paused        = false;
+
+// ── GATT access callbacks ─────────────────────────────────────────────────
+
+static int chr_access_cb(uint16_t conn_handle, uint16_t attr_handle,
+                         struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        if (arg == ARG_PROTOCOL_MODE) {
+            uint8_t mode = 0x01;  // Report Protocol (not Boot)
+            return os_mbuf_append(ctxt->om, &mode, 1) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
+        }
+        if (arg == ARG_REPORT_MAP) {
+            return os_mbuf_append(ctxt->om, s_report_map, sizeof(s_report_map))
+                   ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
+        }
+        if (arg == ARG_HID_INFO) {
+            // bcdHID=0x0111 (HID 1.11), bCountryCode=0, Flags=0x02 (NormallyConnectable)
+            static const uint8_t info[] = {0x11, 0x01, 0x00, 0x02};
+            return os_mbuf_append(ctxt->om, info, sizeof(info)) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
+        }
+        if (arg == ARG_INPUT_REPORT) {
+            uint8_t report[8] = {0};
+            return os_mbuf_append(ctxt->om, report, sizeof(report)) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
+        }
+        if (arg == ARG_BATTERY_LEVEL) {
+            uint8_t level = 100;
+            return os_mbuf_append(ctxt->om, &level, 1) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
+        }
+        if (arg == ARG_PNP_ID) {
+            // VendorIDSource=USB(0x02), VID=Espressif(0x303A), PID=1, Version=0x0001
+            static const uint8_t pnp[] = {0x02, 0x3A, 0x30, 0x01, 0x00, 0x01, 0x00};
+            return os_mbuf_append(ctxt->om, pnp, sizeof(pnp)) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
+        }
+    }
+    if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+        // Protocol Mode and HID Control Point — silently accept any write
+        return 0;
+    }
+    return BLE_ATT_ERR_UNLIKELY;
+}
+
+static int dsc_access_cb(uint16_t conn_handle, uint16_t attr_handle,
+                         struct ble_gatt_access_ctxt *ctxt, void *arg)
+{
+    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_DSC && arg == ARG_REPORT_REF_DSC) {
+        // Report Reference: [Report ID=1, Report Type=Input(1)]
+        static const uint8_t ref[] = {0x01, 0x01};
+        return os_mbuf_append(ctxt->om, ref, sizeof(ref)) ? BLE_ATT_ERR_INSUFFICIENT_RES : 0;
+    }
+    return BLE_ATT_ERR_UNLIKELY;
+}
+
+// ── GATT service table ────────────────────────────────────────────────────
+
+static const struct ble_gatt_svc_def s_gatt_svcs[] = {
+    // HID Service (0x1812)
+    {
+        .type = BLE_GATT_SVC_TYPE_PRIMARY,
+        .uuid = BLE_UUID16_DECLARE(0x1812),
+        .characteristics = (struct ble_gatt_chr_def[]) {
+            // Protocol Mode (0x2A4E)
+            {
+                .uuid      = BLE_UUID16_DECLARE(0x2A4E),
+                .access_cb = chr_access_cb,
+                .arg       = ARG_PROTOCOL_MODE,
+                .flags     = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE_NO_RSP,
+            },
+            // Report Map (0x2A4B)
+            {
+                .uuid      = BLE_UUID16_DECLARE(0x2A4B),
+                .access_cb = chr_access_cb,
+                .arg       = ARG_REPORT_MAP,
+                .flags     = BLE_GATT_CHR_F_READ,
+            },
+            // HID Information (0x2A4A)
+            {
+                .uuid      = BLE_UUID16_DECLARE(0x2A4A),
+                .access_cb = chr_access_cb,
+                .arg       = ARG_HID_INFO,
+                .flags     = BLE_GATT_CHR_F_READ,
+            },
+            // HID Control Point (0x2A4C)
+            {
+                .uuid      = BLE_UUID16_DECLARE(0x2A4C),
+                .access_cb = chr_access_cb,
+                .arg       = ARG_HID_CP,
+                .flags     = BLE_GATT_CHR_F_WRITE_NO_RSP,
+            },
+            // Input Report (0x2A4D) — keyboard key report
+            {
+                .uuid       = BLE_UUID16_DECLARE(0x2A4D),
+                .access_cb  = chr_access_cb,
+                .arg        = ARG_INPUT_REPORT,
+                .val_handle = &s_report_handle,
+                .flags      = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
+                .descriptors = (struct ble_gatt_dsc_def[]) {
+                    {
+                        // Report Reference (0x2908): [ID=1, Type=Input]
+                        .uuid       = BLE_UUID16_DECLARE(0x2908),
+                        .att_flags  = BLE_ATT_F_READ,
+                        .access_cb  = dsc_access_cb,
+                        .arg        = ARG_REPORT_REF_DSC,
+                    },
+                    { 0 }
+                },
+            },
+            { 0 }
+        },
+    },
+    // Battery Service (0x180F)
+    {
+        .type = BLE_GATT_SVC_TYPE_PRIMARY,
+        .uuid = BLE_UUID16_DECLARE(0x180F),
+        .characteristics = (struct ble_gatt_chr_def[]) {
+            {
+                .uuid      = BLE_UUID16_DECLARE(0x2A19),  // Battery Level
+                .access_cb = chr_access_cb,
+                .arg       = ARG_BATTERY_LEVEL,
+                .flags     = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
+            },
+            { 0 }
+        },
+    },
+    // Device Information Service (0x180A)
+    {
+        .type = BLE_GATT_SVC_TYPE_PRIMARY,
+        .uuid = BLE_UUID16_DECLARE(0x180A),
+        .characteristics = (struct ble_gatt_chr_def[]) {
+            {
+                .uuid      = BLE_UUID16_DECLARE(0x2A50),  // PnP ID
+                .access_cb = chr_access_cb,
+                .arg       = ARG_PNP_ID,
+                .flags     = BLE_GATT_CHR_F_READ,
+            },
+            { 0 }
+        },
+    },
+    { 0 }
+};
+
+// ── GAP advertising ───────────────────────────────────────────────────────
+
+static void start_advertising(void)
+{
+    if (s_paused) return;
+
+    struct ble_hs_adv_fields fields;
+    memset(&fields, 0, sizeof(fields));
+
+    fields.flags                 = BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP;
+    fields.tx_pwr_lvl_is_present = 1;
+    fields.tx_pwr_lvl            = BLE_HS_ADV_TX_PWR_LVL_AUTO;
+
+    // HID keyboard appearance
+    fields.appearance            = 0x03C1;
+    fields.appearance_is_present = 1;
+
+    // Device name in advertising packet
+    static const char *dev_name = "Memento Deck";
+    fields.name            = (const uint8_t *)dev_name;
+    fields.name_len        = (uint8_t)strlen(dev_name);
+    fields.name_is_complete = 1;
+
+    // Include HID service UUID so macOS recognises it as a HID device
+    static const ble_uuid16_t hid_uuid = BLE_UUID16_INIT(0x1812);
+    fields.uuids16            = &hid_uuid;
+    fields.num_uuids16        = 1;
+    fields.uuids16_is_complete = 1;
+
+    int rc = ble_gap_adv_set_fields(&fields);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "adv_set_fields failed: %d", rc);
+        return;
+    }
+
+    struct ble_gap_adv_params adv_params;
+    memset(&adv_params, 0, sizeof(adv_params));
+    adv_params.conn_mode = BLE_GAP_CONN_MODE_UND;
+    adv_params.disc_mode = BLE_GAP_DISC_MODE_GEN;
+
+    // Faster advertising interval for better UX (20-30 ms)
+    adv_params.itvl_min = BLE_GAP_ADV_ITVL_MS(20);
+    adv_params.itvl_max = BLE_GAP_ADV_ITVL_MS(30);
+
+    extern int ble_gap_event(struct ble_gap_event *, void *);
+    rc = ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, BLE_HS_FOREVER,
+                           &adv_params, ble_gap_event, NULL);
+    if (rc != 0 && rc != BLE_HS_EALREADY) {
+        ESP_LOGE(TAG, "adv_start failed: %d", rc);
+    } else {
+        ESP_LOGI(TAG, "advertising as \"%s\"", dev_name);
+    }
+}
+
+// ── GAP event handler ─────────────────────────────────────────────────────
+
+int ble_gap_event(struct ble_gap_event *event, void *arg)
+{
+    switch (event->type) {
+
+    case BLE_GAP_EVENT_CONNECT:
+        if (event->connect.status == 0) {
+            s_conn_handle = event->connect.conn_handle;
+            ESP_LOGI(TAG, "connected, conn=%d", s_conn_handle);
+            // Request security / bonding from our side
+            ble_gap_security_initiate(s_conn_handle);
+            if (s_connect_cb) s_connect_cb(true);
+        } else {
+            ESP_LOGW(TAG, "connect failed status=%d, restarting adv", event->connect.status);
+            s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+            start_advertising();
+        }
+        break;
+
+    case BLE_GAP_EVENT_DISCONNECT:
+        ESP_LOGI(TAG, "disconnected, reason=%d", event->disconnect.reason);
+        s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+        if (s_connect_cb) s_connect_cb(false);
+        start_advertising();  // auto-reconnect: re-advertise
+        break;
+
+    case BLE_GAP_EVENT_ENC_CHANGE:
+        ESP_LOGI(TAG, "encryption change, conn=%d status=%d",
+                 event->enc_change.conn_handle, event->enc_change.status);
+        break;
+
+    case BLE_GAP_EVENT_REPEAT_PAIRING: {
+        // Already bonded — delete the old bond and allow re-pair
+        struct ble_gap_conn_desc desc;
+        ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc);
+        ble_store_util_delete_peer(&desc.peer_id_addr);
+        return BLE_GAP_REPEAT_PAIRING_RETRY;
+    }
+
+    case BLE_GAP_EVENT_PASSKEY_ACTION:
+        // No I/O capability — nothing to do
+        break;
+
+    default:
+        break;
+    }
+    return 0;
+}
+
+// ── NimBLE host sync callback ─────────────────────────────────────────────
+
+static void ble_on_sync(void)
+{
+    // Ensure we have a valid public address (uses random if no public)
+    int rc = ble_hs_util_ensure_addr(0);
+    if (rc != 0) {
+        ESP_LOGE(TAG, "ensure_addr failed: %d", rc);
+        return;
+    }
+    ESP_LOGI(TAG, "BLE stack ready");
+    start_advertising();
+}
+
+static void ble_on_reset(int reason)
+{
+    ESP_LOGW(TAG, "BLE stack reset, reason=%d", reason);
+}
+
+// ── NimBLE host task ──────────────────────────────────────────────────────
+
+static void ble_host_task(void *param)
+{
+    ESP_LOGI(TAG, "BLE host task started");
+    nimble_port_run();          // blocks until nimble_port_stop()
+    nimble_port_freertos_deinit();
+}
+
+// ── Public API ────────────────────────────────────────────────────────────
+
+void ble_hid_init(void)
+{
+    if (s_initialized) {
+        // Already inited — just resume advertising
+        ble_hid_resume();
+        return;
+    }
+
+    ESP_LOGI(TAG, "initializing BLE HID keyboard");
+
+    int rc = nimble_port_init();
+    if (rc != ESP_OK) {
+        ESP_LOGE(TAG, "nimble_port_init failed: %d", rc);
+        return;
+    }
+
+    // Security: Just Works pairing with bonding, no MITM
+    ble_hs_cfg.reset_cb        = ble_on_reset;
+    ble_hs_cfg.sync_cb         = ble_on_sync;
+    ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
+    ble_hs_cfg.sm_io_cap       = BLE_SM_IO_CAP_NO_IO;
+    ble_hs_cfg.sm_bonding      = 1;
+    ble_hs_cfg.sm_sc           = 1;  // Secure Connections (BLE 4.2+)
+    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+
+    // Set device name (for Generic Access service)
+    rc = ble_svc_gap_device_name_set("Memento Deck");
+    assert(rc == 0);
+
+    // Init built-in GAP and GATT services
+    ble_svc_gap_init();
+    ble_svc_gatt_init();
+
+    // Register HID + Battery + Device Information services
+    rc = ble_gatts_count_cfg(s_gatt_svcs);
+    assert(rc == 0);
+    rc = ble_gatts_add_svcs(s_gatt_svcs);
+    assert(rc == 0);
+
+    // Bond store is initialized automatically by the ESP-IDF NimBLE port layer.
+    // ble_hs_cfg.store_status_cb above is sufficient.
+
+    s_initialized = true;
+    s_paused      = false;
+
+    // Start host in a FreeRTOS task (pinned to core 0)
+    nimble_port_freertos_init(ble_host_task);
+}
+
+void ble_hid_pause(void)
+{
+    s_paused = true;
+    if (ble_gap_adv_active()) {
+        ble_gap_adv_stop();
+    }
+    if (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+        ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    }
+    ESP_LOGI(TAG, "BLE HID paused");
+}
+
+void ble_hid_resume(void)
+{
+    s_paused = false;
+    if (!ble_gap_adv_active() && s_conn_handle == BLE_HS_CONN_HANDLE_NONE) {
+        start_advertising();
+    }
+    ESP_LOGI(TAG, "BLE HID resumed");
+}
+
+bool ble_hid_is_connected(void)
+{
+    return s_conn_handle != BLE_HS_CONN_HANDLE_NONE;
+}
+
+bool ble_hid_is_bonded(void)
+{
+    int count = 0;
+    ble_store_util_count(BLE_STORE_OBJ_TYPE_OUR_SEC, &count);
+    return count > 0;
+}
+
+void ble_hid_clear_bonds(void)
+{
+    ble_store_clear();
+    ESP_LOGI(TAG, "all BLE bonds cleared");
+    if (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+        ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    }
+    ble_hid_resume();
+}
+
+void ble_hid_set_connect_cb(ble_hid_connect_cb_t cb)
+{
+    s_connect_cb = cb;
+}
+
+void ble_hid_send_key(uint8_t modifier, uint8_t keycode)
+{
+    if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE || s_report_handle == 0) return;
+
+    uint8_t report[8] = {modifier, 0, keycode, 0, 0, 0, 0, 0};
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(report, sizeof(report));
+    if (!om) {
+        ESP_LOGE(TAG, "send_key: out of mbufs");
+        return;
+    }
+    int rc = ble_gatts_notify_custom(s_conn_handle, s_report_handle, om);
+    if (rc != 0) {
+        ESP_LOGW(TAG, "notify_custom failed: %d", rc);
+    }
+}
+
+void ble_hid_send_release(void)
+{
+    if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE || s_report_handle == 0) return;
+
+    uint8_t report[8] = {0};
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(report, sizeof(report));
+    if (!om) return;
+    ble_gatts_notify_custom(s_conn_handle, s_report_handle, om);
+}

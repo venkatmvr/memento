@@ -1,7 +1,7 @@
 idf_component_register(
-    SRCS "main.c" "fsm.c" "menu.c" "app_food.c" "app_home.c" "app_meds.c"
+    SRCS "main.c" "fsm.c" "menu.c" "app_food.c" "app_home.c" "app_meds.c" "app_deck.c"
     INCLUDE_DIRS "."
-    REQUIRES display buttons wifi_mgr http_client sleep audio esp_timer nvs_flash
+    REQUIRES display buttons wifi_mgr http_client sleep audio ble_hid esp_timer nvs_flash
 )
 
 # Mirror credentials here so main.c display strings pick up env-var overrides.

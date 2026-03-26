@@ -1,0 +1,8 @@
+# Adafruit Memento (ESP32-S3, 4MB flash) — custom partition table
+# Enlarged app partition to fit WiFi + BLE (NimBLE) stacks simultaneously
+# Total: nvs(24KB) + phy(4KB) + factory(~3.9MB) = 4MB
+#
+# Name,    Type, SubType,  Offset,    Size
+nvs,       data, nvs,      0x9000,    0x6000,
+phy_init,  data, phy,      0xF000,    0x1000,
+factory,   app,  factory,  0x10000,   0x3F0000,
