@@ -215,3 +215,46 @@ visible during normal use. The device wakes correctly; LED clears on next boot.
   that IS RTC-capable and can be held LOW during sleep
 
 **Reference:** `firmware/components/sleep/sleep.c` → `neopixel_off()` + `sleep_enter()`
+
+---
+
+## BLE HID (HOGP) Keyboard — macOS Pairing Never Completes ❌
+
+**Status:** Not working. Extensive attempts made, issue unresolved.
+
+**What was built:** NimBLE HOGP keyboard on ESP32-S3 (`firmware/components/ble_hid/`).
+Advertising works, LE connection establishes, but pairing with macOS never completes.
+
+**Symptoms observed:**
+- LE connects (`conn=1`) then disconnects `reason=531` (0x13 = Remote User Terminated) ~1s later
+- macOS Bluetooth shows spinner that never resolves, no Connect button appears
+- macOS eventually stops trying without adding the device to paired list
+- No `BLE_GAP_EVENT_ENC_CHANGE` (encryption) ever fires
+
+**Things tried:**
+- `sm_sc=0` (legacy pairing) + `security_initiate()` on CONNECT → disconnect reason=531
+- `sm_sc=1` (Secure Connections) + `security_initiate()` on CONNECT → collision, disconnect
+- `sm_sc=1`, no `security_initiate()` → macOS sits idle, never initiates
+- `sm_sc=1`, `security_initiate()` on `BLE_GAP_EVENT_SUBSCRIBE` → no LE connect events
+- `BLE_GATT_CHR_F_READ_ENC` on Input Report only → disconnect reason=531
+- `BLE_GATT_CHR_F_READ_ENC | WRITE_ENC` on ALL HID characteristics (per `ble_svc_hid.c`) → macOS spinner, no LE connect events
+- `BLE_SM_PAIR_KEY_DIST_ID` added to key distribution
+- NimBLE task stack increased 4096 → 6144 (crypto overflow fix)
+- Cleared NVS bonds, cleared macOS Bluetooth plist, verified device not in paired list
+
+**Root cause (suspected):** macOS HOGP security exchange incompatibility with NimBLE
+"Just Works" (no I/O) pairing. macOS may require either:
+1. A passkey display (MITM) flow rather than "Just Works"
+2. A specific sequence: service discovery → ATT_INSUFFICIENT_ENCRYPTION → macOS-initiated pairing
+
+**Files:**
+- `firmware/components/ble_hid/ble_hid.c` — NimBLE GATT + GAP implementation
+- `firmware/components/ble_hid/ble_hid.h` — public API
+- `firmware/main/app_deck.c` — Stream Deck app (UI, slot table, BLE callbacks)
+
+**If revisiting:**
+- Study `~/esp/esp-idf/components/bt/host/nimble/nimble/nimble/host/services/hid/src/ble_svc_hid.c` — the official NimBLE HID service
+- Reference `~/esp/esp-idf/examples/bluetooth/esp_hid_device/` — esp_hid example (uses Bluedroid, not NimBLE, but pairing flow is documented)
+- Consider switching to Bluedroid stack (not NimBLE) — `esp_hid_device` example uses Bluedroid for BLE and is a known-working reference
+- Consider using `BLE_SM_IO_CAP_DISP_ONLY` + `sm_mitm=1` + passkey display on Memento TFT — more reliable pairing than "Just Works"
+- Use `blueutil` CLI for macOS BLE management: `blueutil --paired`, `blueutil --unpair <addr>`, `blueutil --power 0 && blueutil --power 1`

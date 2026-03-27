@@ -14,6 +14,7 @@
 #include "events.h"
 #include "app_food.h"
 #include "app_home.h"
+#include "app_meds.h"
 #include "audio.h"
 #include <stdio.h>
 #include <string.h>
@@ -45,7 +46,7 @@ static const event_id_t btn_to_event[BTN_COUNT] = {
     [BTN_SELECT] = EVT_SELECT,
 };
 
-static const app_t *s_app = &app_home;
+static const app_t *s_app = NULL;  // set in app_main based on wakeup cause
 
 static void switch_app(const app_t *next) {
     if (s_app->deinit) s_app->deinit();
@@ -130,9 +131,11 @@ void app_main(void) {
     audio_init();
     wifi_mgr_init();
 
-    ESP_LOGI(TAG, "Memento booted (button_wake=%d)", sleep_was_button_wake());
+    // Wake from deep sleep → go straight to Meds (idle state)
+    // Cold boot → show app picker
+    s_app = sleep_was_button_wake() ? &app_meds : &app_home;
+    ESP_LOGI(TAG, "Memento booted (button_wake=%d) -> %s", sleep_was_button_wake(), s_app->name);
 
-    // Show home screen immediately — WiFi fetch is lazy (only when Food opens)
     s_app->init();
     s_inactive_secs = 0;
 

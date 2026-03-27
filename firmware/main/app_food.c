@@ -6,7 +6,7 @@
 #include "esp_log.h"
 #include <string.h>
 #include <stdio.h>
-#include "esp_system.h"
+#include "esp_random.h"
 
 static const char *TAG = "app_food";
 
@@ -186,7 +186,7 @@ static void food_init(void) {
     s_ctx.sel_ingredient = 0;
     s_ctx.sel_category   = 0;
     memset(&s_ctx.foods, 0, sizeof(s_ctx.foods));
-    if (s_ctx.seed == 0) s_ctx.seed = 1;
+    if (s_ctx.seed == 0) s_ctx.seed = esp_random() | 1u;
 
     fsm_init(&s_fsm, FOOD_S_DAILY_MENU,
              food_table, sizeof(food_table) / sizeof(food_table[0]),

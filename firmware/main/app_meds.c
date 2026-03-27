@@ -198,7 +198,6 @@ static void draw_home(void) {
     display_fill(COLOR_DARK_BG);
 
     for (int p = 0; p < 3; p++) {
-        int col  = p * 5;      // char column start
         int x_px = p * 80;    // pixel x start
 
         bool is_current = (p == s_ctx.current_period);
@@ -208,23 +207,24 @@ static void draw_home(void) {
         uint16_t bar_color = is_current ? period_color(p) : COLOR_DGRAY;
         display_rect(x_px, 0, 80, 36, bar_color);
 
-        // Count number row 7 (y=112) — centered in 5 chars as "  N  "
-        // 5-char fixed string "  N  " — built without snprintf to avoid
-        // -Werror=format-truncation (GCC can't prove cnt is a single digit).
-        char num[6] = "  -  ";
+        // Large digit centered in column — 4× scale = 32×32px
+        char digit;
         uint16_t num_color;
 
         if (is_current) {
             int cnt = s_ctx.pending_count[p];
-            num[2] = (cnt >= 0 && cnt <= 9) ? ('0' + cnt) : '9';
+            digit = (cnt > 0) ? ((cnt <= 9) ? ('0' + cnt) : '9') : ' ';
             num_color = period_color(p);
         } else if (is_past && s_ctx.pending_count[p] > 0) {
-            num[2] = 'X';
-            num_color = COLOR_MISSED;   // non-compliant
+            digit = 'X';
+            num_color = COLOR_MISSED;
         } else {
-            num_color = COLOR_DGRAY;    // num stays "  -  "
+            digit = ' ';
+            num_color = COLOR_DGRAY;
         }
-        display_str(col, 7, num, num_color, COLOR_DARK_BG);
+        // Center 32px digit horizontally in 80px column, vertically below bar
+        int dx = x_px + (80 - 32) / 2;
+        display_char_large(dx, 100, digit, num_color, COLOR_DARK_BG, 4);
     }
 
     // Column dividers (pixel lines)

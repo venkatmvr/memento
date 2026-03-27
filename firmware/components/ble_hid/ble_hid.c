@@ -127,6 +127,9 @@ static int dsc_access_cb(uint16_t conn_handle, uint16_t attr_handle,
 
 static const struct ble_gatt_svc_def s_gatt_svcs[] = {
     // HID Service (0x1812)
+    // All characteristics require encryption (BLE_SM_LVL==2 per ble_svc_hid.c).
+    // macOS reads Report Map first; READ_ENC triggers ATT_INSUFFICIENT_ENCRYPTION
+    // which causes macOS to initiate SC "Just Works" pairing on its own.
     {
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
         .uuid = BLE_UUID16_DECLARE(0x1812),
@@ -136,28 +139,29 @@ static const struct ble_gatt_svc_def s_gatt_svcs[] = {
                 .uuid      = BLE_UUID16_DECLARE(0x2A4E),
                 .access_cb = chr_access_cb,
                 .arg       = ARG_PROTOCOL_MODE,
-                .flags     = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE_NO_RSP,
+                .flags     = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_WRITE_NO_RSP |
+                             BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_WRITE_ENC,
             },
-            // Report Map (0x2A4B)
+            // Report Map (0x2A4B) — first thing macOS reads; READ_ENC forces pairing
             {
                 .uuid      = BLE_UUID16_DECLARE(0x2A4B),
                 .access_cb = chr_access_cb,
                 .arg       = ARG_REPORT_MAP,
-                .flags     = BLE_GATT_CHR_F_READ,
+                .flags     = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC,
             },
             // HID Information (0x2A4A)
             {
                 .uuid      = BLE_UUID16_DECLARE(0x2A4A),
                 .access_cb = chr_access_cb,
                 .arg       = ARG_HID_INFO,
-                .flags     = BLE_GATT_CHR_F_READ,
+                .flags     = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC,
             },
             // HID Control Point (0x2A4C)
             {
                 .uuid      = BLE_UUID16_DECLARE(0x2A4C),
                 .access_cb = chr_access_cb,
                 .arg       = ARG_HID_CP,
-                .flags     = BLE_GATT_CHR_F_WRITE_NO_RSP,
+                .flags     = BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE_ENC,
             },
             // Input Report (0x2A4D) — keyboard key report
             {
@@ -165,7 +169,9 @@ static const struct ble_gatt_svc_def s_gatt_svcs[] = {
                 .access_cb   = chr_access_cb,
                 .arg         = ARG_INPUT_REPORT,
                 .val_handle  = &s_report_handle,
-                .flags       = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
+                .flags       = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY |
+                               BLE_GATT_CHR_F_WRITE |
+                               BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_WRITE_ENC,
                 .descriptors = (struct ble_gatt_dsc_def[]) {
                     {
                         // Report Reference (0x2908): [ID=1, Type=Input]
@@ -222,12 +228,10 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_CONNECT:
         if (event->connect.status == 0) {
             s_conn_handle = event->connect.conn_handle;
-            ESP_LOGI(TAG, "LE connected, conn=%d — initiating security", s_conn_handle);
-            // Initiate security so macOS doesn't sit idle waiting for us.
-            // Safe with legacy pairing (sm_sc=0): both sides converge on
-            // "Just Works" bonding without collision. With sm_sc=1 this
-            // collided with macOS's own security initiation and dropped.
-            ble_gap_security_initiate(s_conn_handle);
+            ESP_LOGI(TAG, "LE connected, conn=%d — waiting for macOS to initiate security", s_conn_handle);
+            // Do NOT call security_initiate() here. macOS will initiate pairing
+            // on its own when it tries to read the encrypted Input Report
+            // characteristic and receives ATT_ERR_INSUFFICIENT_ENCRYPTION.
         } else {
             ESP_LOGW(TAG, "connect failed status=%d, restarting adv", event->connect.status);
             s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
@@ -252,6 +256,16 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg)
             ESP_LOGW(TAG, "encryption failed status=%d", event->enc_change.status);
             // Disconnect and re-advertise; macOS will retry
             ble_gap_terminate(s_conn_handle, BLE_ERR_AUTH_FAIL);
+        }
+        break;
+
+    case BLE_GAP_EVENT_SUBSCRIBE:
+        // macOS wrote the CCCD to subscribe to Input Report notifications.
+        // Now initiate security — this is the correct trigger point:
+        // connection is established + service discovery done + macOS is ready.
+        if (event->subscribe.cur_notify && s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
+            ESP_LOGI(TAG, "CCCD subscribed — initiating security, conn=%d", s_conn_handle);
+            ble_gap_security_initiate(s_conn_handle);
         }
         break;
 
@@ -369,17 +383,17 @@ void ble_hid_init(void)
         return;
     }
 
-    // Security: legacy "Just Works" pairing with bonding, no MITM.
-    // sm_sc=0 (legacy BLE 4.0 pairing) is more reliable with macOS than
-    // Secure Connections + No I/O, which some macOS versions reject.
+    // Security: Secure Connections "Just Works" bonding, no MITM, no I/O.
+    // Do NOT call security_initiate() from peripheral — let macOS initiate.
+    // macOS initiates pairing when it hits BLE_GATT_CHR_F_READ_ENC on Input Report.
     ble_hs_cfg.reset_cb          = ble_on_reset;
     ble_hs_cfg.sync_cb           = ble_on_sync;
     ble_hs_cfg.store_status_cb   = ble_store_util_status_rr;
     ble_hs_cfg.sm_io_cap         = BLE_SM_IO_CAP_NO_IO;
     ble_hs_cfg.sm_bonding        = 1;
-    ble_hs_cfg.sm_sc             = 0;   // legacy pairing — more compatible with macOS
-    ble_hs_cfg.sm_our_key_dist   = BLE_SM_PAIR_KEY_DIST_ENC;
-    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC;
+    ble_hs_cfg.sm_sc             = 1;   // LE Secure Connections — macOS prefers this
+    ble_hs_cfg.sm_our_key_dist   |= BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.sm_their_key_dist |= BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
 
     // Init built-in GAP and GATT services first
     ble_svc_gap_init();

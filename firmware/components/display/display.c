@@ -7,10 +7,13 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include <string.h>
+#include <stdlib.h>
 
 static const char *TAG = "display";
 static spi_device_handle_t s_spi;
+static SemaphoreHandle_t   s_mutex;
 
 // ── ST7789 command bytes ───────────────────────────────────────────────────
 #define ST_NOP      0x00
@@ -245,6 +248,8 @@ void display_init(void) {
     };
     ESP_ERROR_CHECK(spi_bus_add_device(SPI2_HOST, &dev, &s_spi));
 
+    s_mutex = xSemaphoreCreateMutex();
+
     st7789_init();
 
     gpio_set_level(DISPLAY_BL, 1);   // backlight on
@@ -288,14 +293,15 @@ void display_pixels(const uint16_t *buf, int count) {
 void display_end_write(void) { /* SPI is synchronous — nothing to flush */ }
 
 void display_fill(uint16_t colour) {
-    // Build a row buffer of one scanline
     static uint16_t row[DISPLAY_W];
-    uint16_t be = (colour >> 8) | (colour << 8);   // big-endian
+    uint16_t be = (colour >> 8) | (colour << 8);
     for (int i = 0; i < DISPLAY_W; i++) row[i] = be;
 
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
     set_window(0, 0, DISPLAY_W, DISPLAY_H);
     for (int y = 0; y < DISPLAY_H; y++)
         spi_write_buf(row, DISPLAY_W * 2);
+    xSemaphoreGive(s_mutex);
 }
 
 void display_rect(int x, int y, int w, int h, uint16_t colour) {
@@ -305,16 +311,17 @@ void display_rect(int x, int y, int w, int h, uint16_t colour) {
     int rw = w < DISPLAY_W ? w : DISPLAY_W;
     for (int i = 0; i < rw; i++) row[i] = be;
 
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
     set_window(x, y, w, h);
     for (int r = 0; r < h; r++)
         spi_write_buf(row, rw * 2);
+    xSemaphoreGive(s_mutex);
 }
 
 void display_char(int col, int row, char c, uint16_t fg, uint16_t bg) {
     if (c < 0x20 || c > 0x7E) c = '?';
     const uint8_t *glyph = font8x8[(uint8_t)c - 0x20];
 
-    // Render CHAR_H × CHAR_W pixels
     uint16_t px[CHAR_W * CHAR_H];
     int idx = 0;
     for (int gy = 0; gy < FONT_H; gy++) {
@@ -330,9 +337,39 @@ void display_char(int col, int row, char c, uint16_t fg, uint16_t bg) {
 
     int px_x = col * CHAR_W;
     int px_y = row * CHAR_H;
-    display_begin_write(px_x, px_y, CHAR_W, CHAR_H);
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    set_window(px_x, px_y, CHAR_W, CHAR_H);
     display_pixels(px, CHAR_W * CHAR_H);
-    display_end_write();
+    xSemaphoreGive(s_mutex);
+}
+
+void display_char_large(int x_px, int y_px, char c, uint16_t fg, uint16_t bg, int scale) {
+    if (c < 0x20 || c > 0x7E) c = '?';
+    if (scale < 1) scale = 1;
+    const uint8_t *glyph = font8x8[(uint8_t)c - 0x20];
+
+    int w = FONT_W * scale;
+    int h = FONT_H * scale;
+    uint16_t *px = malloc(w * h * sizeof(uint16_t));
+    if (!px) return;
+
+    int idx = 0;
+    for (int gy = 0; gy < FONT_H; gy++) {
+        uint8_t row_bits = glyph[gy];
+        for (int sy = 0; sy < scale; sy++) {
+            for (int gx = 0; gx < FONT_W; gx++) {
+                uint16_t colour = (row_bits & (0x80 >> gx)) ? fg : bg;
+                for (int sx = 0; sx < scale; sx++)
+                    px[idx++] = colour;
+            }
+        }
+    }
+
+    xSemaphoreTake(s_mutex, portMAX_DELAY);
+    set_window(x_px, y_px, w, h);
+    display_pixels(px, w * h);
+    xSemaphoreGive(s_mutex);
+    free(px);
 }
 
 void display_str(int col, int row, const char *s, uint16_t fg, uint16_t bg) {

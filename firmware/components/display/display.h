@@ -48,6 +48,10 @@ void display_fill(uint16_t colour);
 // Draw a single character at character-grid position (col, row)
 void display_char(int col, int row, char c, uint16_t fg, uint16_t bg);
 
+// Draw a single character at pixel coordinates at arbitrary scale.
+// scale=2 → 16×16px (normal), scale=4 → 32×32px, scale=6 → 48×48px
+void display_char_large(int x_px, int y_px, char c, uint16_t fg, uint16_t bg, int scale);
+
 // Draw a null-terminated string starting at (col, row); wraps at COLS
 void display_str(int col, int row, const char *s, uint16_t fg, uint16_t bg);
 
